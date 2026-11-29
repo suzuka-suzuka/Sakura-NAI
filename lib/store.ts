@@ -25,7 +25,7 @@ import {
   type ConnectionConfig,
 } from "@/lib/nai/client";
 import { DEFAULT_SETTINGS, type GenerationSettings, type ReferenceImage, type CharacterSetting } from "@/lib/nai/types";
-import { supportsStreaming, isV5Model, maxSamples } from "@/lib/nai/models";
+import { supportsStreaming, isV4Model, isV5Model, maxSamples } from "@/lib/nai/models";
 import { CHARACTER_STARTERS, type CharacterKind } from "@/lib/nai/characters";
 import { activeGenerationSettings, enhanceFactors, ENHANCE_LEVELS, imageToolOutputSize, type Enhancement } from "@/lib/nai/image-tools";
 import type { EmotionOptions, Image } from "@/lib/nai/protocol";
@@ -33,6 +33,7 @@ import type { ImageImportCandidate } from "@/lib/recipe-import";
 import type { StyleImportCandidate } from "@/lib/style-import";
 import type { StylePreset } from "@/lib/style-presets";
 import { loadStyleLibrary, saveStyleLibrary, loadReferenceSession, saveReferenceSession } from "@/lib/db/style-library";
+import { backfillVibeCache, restoreCachedVibes } from "@/lib/db/vibe-cache";
 import { rememberEncoding, vibeEncoding, MAX_VIBES } from "@/lib/nai/vibes";
 import { isCompactLayout } from "@/lib/use-compact-layout";
 import {
@@ -194,6 +195,15 @@ type Store = {
 
 let accountRequest: { client: NaiClient; promise: Promise<void> } | null = null;
 let libraryWrite: Promise<void> = Promise.resolve();
+let referenceLoad = Promise.resolve();
+
+export async function resolveSavedVibes(refs: ReferenceImage[], model: GenerationSettings["model"]) {
+  if (!isV4Model(model) || !refs.some(ref => ref.base64 && !vibeEncoding(ref, model))) return refs;
+  await referenceLoad;
+  const { settings, stylePresets, client } = useStore.getState();
+  const sources = settings.vibe.concat(stylePresets.flatMap(preset => preset.kind === "vibe" ? preset.vibes : []));
+  return restoreCachedVibes(refs, model, sources, client?.cachedVibe);
+}
 function newClient(cfg: ConnectionConfig) {
   return new NaiClient(cfg, (ref, encoding) => {
     const state = useStore.getState();
@@ -637,6 +647,7 @@ export const useStore = create<Store>()((set, get) => ({
       buildPayload(settings, settings.seed >= 0 ? settings.seed : 0);
       // Refresh before a request so exhausted V5 allowance cannot silently retain a 0-point label.
       await get().refreshAccount();
+      settings.vibe = await resolveSavedVibes(settings.vibe, settings.model);
       if (get().client !== client) return;
       const estimate = estimateCost(settings, get().account, client.uncachedVibes(settings));
       if (!estimate.valid) throw new Error(translateUI("This resolution and step count exceed the per-image cost limit. Reduce either setting."));
@@ -816,12 +827,16 @@ export const useStore = create<Store>()((set, get) => ({
     }
     set({ isDirectorProcessing: true, directorKind: kind, lastError: null });
     try {
+      let toolSettings = selectedImage.settings;
+      if (kind === "enhance") {
+        toolSettings = { ...toolSettings, vibe: await resolveSavedVibes(toolSettings.vibe, toolSettings.model) };
+      }
       if (kind !== "pixelSnap") {
         await get().refreshAccount();
         if (get().client !== client || get().connectionStatus === "invalid") return;
         const { width, height } = selectedImage.settings;
         const account = get().account;
-        const enhanced: GenerationSettings = { ...selectedImage.settings, nSamples: 1,
+        const enhanced: GenerationSettings = { ...toolSettings, nSamples: 1,
           imageSource: { dataUrl: selectedImage.dataUrl, width, height, mode: "img2img", strength: 0.2, noise: 0, inpaintStrength: 1 } };
         const cost = kind === "upscale" ? upscaleCost(width, height, account)
           : kind === "enhance" ? estimateCost(enhanced, account, client!.uncachedVibes(enhanced)).total
@@ -839,7 +854,7 @@ export const useStore = create<Store>()((set, get) => ({
         case "colorize": results = [await client!.colorize(blob, opts?.prompt, opts?.defry)]; break;
         case "emotion": results = [await client!.changeEmotion(blob, opts?.emotion, opts?.prompt, opts?.level)]; break;
         case "upscale": results = [await client!.upscale(blob)]; break;
-        case "enhance": results = await client!.enhance(blob, selectedImage.settings); break;
+        case "enhance": results = await client!.enhance(blob, toolSettings); break;
         case "pixelSnap": results = [new NaiImage(base64ToBytes((await pixelSnap(selectedImage.dataUrl, opts ?? {})).split(",")[1]))]; break;
         default: results = [];
       }
@@ -909,26 +924,41 @@ export const useStore = create<Store>()((set, get) => ({
     const savedUI = loadUIPrefs();
     if (savedUI) set(savedUI);
     const initialReferences = get().settings;
-    const libraryReady = Promise.all([loadStyleLibrary(), loadReferenceSession()]).then(([stylePresets, references]) => {
+    referenceLoad = Promise.all([loadStyleLibrary(), loadReferenceSession()]).then(async ([stylePresets, references]) => {
       const current = get().settings;
       const untouched = current.vibe === initialReferences.vibe && current.directorReference === initialReferences.directorReference;
       set({ stylePresets, styleStatus: "ready", ...(references && untouched ? { settings: { ...current, ...references } } : {}) });
+      await backfillVibeCache((references?.vibe ?? []).concat(stylePresets.flatMap(preset => preset.kind === "vibe" ? preset.vibes : [])));
     }).catch(() => { set({ styleStatus: "error" }); });
 
     if (cfg) {
       set({ connection: cfg, client: newClient(cfg), account: null, connectionStatus: "verifying", connectionError: null });
-      await Promise.all([libraryReady, get().refreshAccount(), get().loadGallery()]);
+      await Promise.all([referenceLoad, get().refreshAccount(), get().loadGallery()]);
       return;
     } else {
       set({ showConnect: true });
     }
-    await Promise.all([libraryReady, get().loadGallery()]);
+    await Promise.all([referenceLoad, get().loadGallery()]);
   },
 }));
 
 // Persist the recipe and the panel layout. Debounced rather than per-keystroke — typing a prompt
 // would otherwise serialise the whole settings object on every character.
 if (typeof window !== "undefined") {
+  let lookup: ReturnType<typeof setTimeout> | undefined;
+  useStore.subscribe((s, prev) => {
+    const { vibe, model } = s.settings;
+    if (vibe === prev.settings.vibe && model === prev.settings.model && s.stylePresets === prev.stylePresets) return;
+    clearTimeout(lookup);
+    if (!vibe.length || !isV4Model(model)) return;
+    lookup = setTimeout(async () => {
+      const restored = await resolveSavedVibes(vibe, model);
+      const current = useStore.getState();
+      if (restored !== vibe && current.settings.vibe === vibe && current.settings.model === model) {
+        current.patchSettings({ vibe: restored });
+      }
+    }, 50);
+  });
   let timer: ReturnType<typeof setTimeout> | undefined;
   let last: GenerationSettings | null = null;
   let lastUI = "";

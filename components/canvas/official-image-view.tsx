@@ -1,8 +1,8 @@
 "use client";
 /* eslint-disable @next/next/no-img-element -- Browser-local image data URLs need no remote optimization. */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Sparkles, Images, ImagePlus, Pencil, Eraser, Wand2, Download, Copy, Hash, Settings2, Maximize2, Pin, PinOff, RotateCcw, Trash2, Scan } from "lucide-react";
-import { useStore } from "@/lib/store";
+import { resolveSavedVibes, useStore } from "@/lib/store";
 import { translateUI as t, useLocale } from "@/lib/i18n";
 import type { GalleryImage } from "@/lib/db/gallery";
 import { imageToolSettings } from "@/lib/nai/image-tools";
@@ -34,6 +34,17 @@ export function OfficialImageView({ batch, selected }: { batch: GalleryImage[]; 
   const [variations, setVariations] = useState(false), [recipe, setRecipe] = useState(false), [strength, setStrength] = useState(0.5), [noise, setNoise] = useState(0);
   const [pinned, setPinned] = useState<GalleryImage | null>(null);
   const effective = imageToolSettings(img, "variations", { strength, noise });
+  const [resolved, setResolved] = useState<{ source: typeof img.settings; vibe: typeof effective.vibe } | null>(null);
+  const presets = useStore(s => s.stylePresets);
+  useEffect(() => {
+    let active = true;
+    const source = img.settings;
+    void resolveSavedVibes(source.vibe, source.model).then(vibe => {
+      if (active) setResolved({ source, vibe });
+    });
+    return () => { active = false; };
+  }, [img.settings, presets, client]);
+  if (resolved?.source === img.settings) effective.vibe = resolved.vibe;
   const { width, height } = effective;
   const cost = estimateCost(effective, account, client?.uncachedVibes(effective) ?? effective.vibe.length);
   const asInput = () => { closeEnhancement(); patch({ ...generationSize(img.settings.width,img.settings.height),imageSource:{ dataUrl:img.dataUrl,width:img.settings.width,height:img.settings.height,mode:"img2img",strength:0.7,noise:0,inpaintStrength:1 } }); setUI({settingsCollapsed:false}); };

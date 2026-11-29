@@ -4,7 +4,7 @@ import { translateUI, useLocale } from "@/lib/i18n";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { Upload, X, Palette } from "lucide-react";
-import { useStore } from "@/lib/store";
+import { resolveSavedVibes, useStore } from "@/lib/store";
 import { parseReference } from "@/lib/nai/client";
 import { IMAGE_FILE_ACCEPT } from "@/lib/image-picker";
 import { Button } from "@/components/ui/button";
@@ -51,13 +51,16 @@ export function ReferenceUploader({
     for (const file of chosen) {
       try {
         const { base64, preview } = await parseReference(file);
+        const selectedModel = useStore.getState().settings.model;
+        const raw = { base64, preview, name: file.name, strength: 0.6, informationExtracted: 1 };
+        const [ref] = vibe ? await resolveSavedVibes([raw], isV5Model(selectedModel) ? Model.V4_5 : selectedModel) : [raw];
         const latest = useStore.getState();
         if (latest.isGenerating || latest.isPreparing || latest.isDirectorProcessing || latest.pendingPayment) break;
         if (latest.settings[field].length >= MAX_VIBES) throw new Error(translateUI("You can add up to {0} reference images.", MAX_VIBES));
         if (vibe && latest.settings.imageSource?.mode === "infill") throw new Error("Vibe Transfer is unavailable during inpainting. Switch to text-to-image or Image2Image first.");
         if (vibe && isV5Model(useStore.getState().settings.model)) patch({ model: Model.V4_5 });
         if (vibe) patch({ directorReference: [] });
-        add(field, { base64, preview, name: file.name, strength: !vibe && isV5Model(latest.settings.model) ? 1 : 0.6, informationExtracted: 1.0 });
+        add(field, !vibe && isV5Model(latest.settings.model) ? { ...ref, strength: 1 } : ref);
       } catch (e) {
         toast.error(translateUI(e instanceof Error ? e.message : "Couldn't read {0}", file.name));
       }

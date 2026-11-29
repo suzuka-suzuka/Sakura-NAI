@@ -48,6 +48,15 @@ export function rememberEncoding(ref: ReferenceImage, encoding: VibeEncoding): R
   return { ...ref, encodings: [...(ref.encodings ?? []).filter(value => value.model !== encoding.model || Math.abs(value.informationExtracted - encoding.informationExtracted) >= 0.000001), encoding] };
 }
 
+export function matchingVibeEncoding(ref: ReferenceImage, model: GenerationModel, sources: ReferenceImage[]) {
+  if (!ref.base64) return;
+  for (const source of sources) {
+    if (!source.encodings?.length || source.base64 !== ref.base64) continue;
+    const encoding = vibeEncoding({ ...source, informationExtracted: ref.informationExtracted }, model);
+    if (encoding) return encoding;
+  }
+}
+
 function readVibe(value: unknown, fallbackName: string): ReferenceImage {
   const data = record(value);
   if (!data || !["novelai-vibe-transfer", "naiv4vibe"].includes(String(data.identifier)) || data.version !== 1 || !["image", "encoding"].includes(String(data.type))) throw new Error("This is not a supported NovelAI Vibe file.");

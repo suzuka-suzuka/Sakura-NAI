@@ -9,7 +9,8 @@ import { prepareInpainting } from "./image-input";
 import { prepareFocusedInpainting } from "./focused-inpainting";
 import { generationPngMetadata } from "./png-metadata";
 import { DEFAULT_SETTINGS, type GenerationSettings, type ReferenceImage, type VibeEncoding } from "./types";
-import { MAX_VIBES, vibeEncoding } from "./vibes";
+import { MAX_VIBES, matchingVibeEncoding, vibeEncoding } from "./vibes";
+import { readCachedVibe, vibeCacheKey, vibeFingerprint, writeCachedVibe } from "../db/vibe-cache";
 import { isV4Model, isV5Model, supportsStreaming, type GenerationModel } from "./models";
 
 // ---- Connection config (persisted in localStorage; the token never leaves the browser) ----
@@ -136,7 +137,7 @@ export type GenerateHandle = { seed: number; streaming: boolean; events: AsyncGe
 export class NaiClient {
   private readonly transport: NaiTransport;
   private readonly connection: ConnectionConfig;
-  private readonly vibes: { image: string; encoding: VibeEncoding }[] = [];
+  private readonly vibes: { key?: string; source: WeakRef<ReferenceImage>; encoding: VibeEncoding }[] = [];
   private activeController?: AbortController;
   constructor(cfg: ConnectionConfig, private readonly onVibeEncoded?: (ref: ReferenceImage, encoding: VibeEncoding) => void) { this.connection = { ...cfg }; this.transport = new NaiTransport(this.connection); }
   cancelGeneration() { this.activeController?.abort(); }
@@ -144,18 +145,46 @@ export class NaiClient {
   async account() {
     return queryAccount(this.connection);
   }
-  private cachedVibe(ref: ReferenceImage, model: GenerationModel) {
-    return this.vibes.find(({ image, encoding }) => encoding.model === model &&
-      encoding.informationExtracted === ref.informationExtracted && image === ref.base64)?.encoding;
-  }
+  cachedVibe = (ref: ReferenceImage, model: GenerationModel, key?: string) =>
+    this.vibes.find(entry => entry.encoding.model === model &&
+      entry.encoding.informationExtracted === ref.informationExtracted &&
+      (key ? key === entry.key : entry.source.deref()?.base64 === ref.base64))?.encoding;
   uncachedVibes(s: GenerationSettings) {
     if (s.imageSource?.mode === "infill" || !isV4Model(s.model) || activePreciseReferences(s).length) return 0;
     const missing: ReferenceImage[] = [];
     for (const ref of s.vibe) {
-      if (vibeEncoding(ref, s.model) || this.cachedVibe(ref, s.model)) continue;
+      if (vibeEncoding(ref, s.model) || this.cachedVibe(ref, s.model) || matchingVibeEncoding(ref, s.model, s.vibe)) continue;
       if (!missing.some(other => other.informationExtracted === ref.informationExtracted && other.base64 === ref.base64)) missing.push(ref);
     }
     return missing.length;
+  }
+
+  private async encodeVibe(ref: ReferenceImage, model: GenerationModel, signal?: AbortSignal) {
+    const hash = await vibeFingerprint(ref);
+    const key = hash && vibeCacheKey(hash, model, ref.informationExtracted);
+    const load = async () => {
+      const cached = this.cachedVibe(ref, model, key);
+      if (cached) return cached;
+      let data = key ? await readCachedVibe(key) : undefined;
+      if (!data) {
+        if (signal) throwIfAborted(signal);
+        const bytes = await this.transport.request("/ai/encode-vibe", res => res.arrayBuffer(), { image: ref.base64, model, information_extracted: ref.informationExtracted }, signal, "application/octet-stream");
+        const encoded = new Uint8Array(bytes);
+        data = bytesToBase64(encoded);
+        if (!data) throw new Error("The server returned an empty encoded vibe");
+        if (key) await writeCachedVibe(key, encoded);
+      }
+      const encoding = { model, informationExtracted: ref.informationExtracted, data };
+      this.vibes.push({ key, source: new WeakRef(ref), encoding });
+      // Keep at most 2M base64 characters in the synchronous quote cache.
+      let chars = this.vibes.reduce((total, entry) => total + entry.encoding.data.length, 0);
+      while (this.vibes.length > 32 || chars > 2 * 1024 * 1024) chars -= this.vibes.shift()!.encoding.data.length;
+      return encoding;
+    };
+    // Two tabs can miss the same entry before either paid request completes.
+    return key && globalThis.navigator?.locks
+      ? navigator.locks.request(`sakura-vibe/${key}`, signal ? { signal } : {}, load)
+      : load();
   }
   async generate(settings: GenerationSettings, preview = true, previewIntervalMs = 0): Promise<GenerateHandle> {
     const seed = settings.seed >= 0 ? settings.seed : randomSeed();
@@ -218,20 +247,20 @@ export class NaiClient {
       // Validate all references before an encoding request can consume Anlas.
       if (s.vibe.some(ref => !vibeEncoding(ref, s.model) && !ref.base64)) throw new Error("This Vibe has no encoding for the selected model. Switch to a compatible model or upload its original image.");
       const images: string[] = [];
+      const available = s.vibe.filter(ref => ref.encodings?.length);
       for (const ref of s.vibe) {
         if (!isV4Model(s.model)) { images.push(ref.base64); continue; }
-        // Cache encoded vibes per connection, model, image and extraction amount.
         const stored = vibeEncoding(ref, s.model);
-        let encoding = stored ?? this.cachedVibe(ref, s.model);
-        if (!encoding) {
-          const bytes = await this.transport.request("/ai/encode-vibe", res => res.arrayBuffer(), { image: ref.base64, model: s.model, information_extracted: ref.informationExtracted }, signal, "application/octet-stream");
-          const data = bytesToBase64(new Uint8Array(bytes));
-          if (!data) throw new Error("The server returned an empty encoded vibe");
-          encoding = { model: s.model, informationExtracted: ref.informationExtracted, data };
-          if (this.vibes.length >= 32) this.vibes.shift();
-          this.vibes.push({ image: ref.base64, encoding });
+        let encoding = stored ?? matchingVibeEncoding(ref, s.model, available);
+        if (encoding && ref.base64) {
+          const hash = await vibeFingerprint(ref);
+          if (hash) await writeCachedVibe(vibeCacheKey(hash, encoding.model, encoding.informationExtracted), encoding.data);
         }
-        if (!stored) this.onVibeEncoded?.(ref, encoding);
+        encoding ??= await this.encodeVibe(ref, s.model, signal);
+        if (!stored) {
+          available.push({ ...ref, encodings: [encoding] });
+          this.onVibeEncoded?.(ref, encoding);
+        }
         images.push(encoding.data);
       }
       p.reference_image_multiple = images;
