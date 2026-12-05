@@ -141,6 +141,7 @@ type Store = {
   accountLoading: boolean;
   refreshAccount: () => Promise<void>;
   isPreparing: boolean;
+  emptyPromptWarned: boolean;
   paidAcknowledged: boolean;
   pendingPayment: { settings: GenerationSettings; cost: number; client: NaiClient } | null;
   confirmPayment: () => Promise<void>;
@@ -595,6 +596,7 @@ export const useStore = create<Store>()((set, get) => ({
     return promise;
   },
   isPreparing: false,
+  emptyPromptWarned: false,
   paidAcknowledged: false,
   pendingPayment: null,
   cancelPayment: () => set({ pendingPayment: null }),
@@ -632,16 +634,6 @@ export const useStore = create<Store>()((set, get) => ({
       set({ showConnect: true });
       return;
     }
-    // An empty prompt is a real, billed request that returns noise. Characters count as intent —
-    // a V4 prompt can legitimately live entirely in the character list.
-    const hasIntent =
-      settings.prompt.trim().length > 0 ||
-      settings.characters.some((c) => c.enabled && c.prompt.trim().length > 0) || !!settings.imageSource;
-    if (!hasIntent) {
-      toast.error(translateUI("Describe something first — an empty prompt still costs Anlas."));
-      set({ settingsCollapsed: false, activeTab: "basic" });
-      return;
-    }
     set({ isPreparing: true });
     try {
       buildPayload(settings, settings.seed >= 0 ? settings.seed : 0);
@@ -653,6 +645,11 @@ export const useStore = create<Store>()((set, get) => ({
       if (!estimate.valid) throw new Error(translateUI("This resolution and step count exceed the per-image cost limit. Reduce either setting."));
       const cost = estimate.total;
       if (!checkAnlasBalance(cost, get().account)) return;
+      if (!get().emptyPromptWarned && !settings.prompt.trim() && !settings.imageSource &&
+          !settings.characters.some(c => c.enabled && c.prompt.trim())) {
+        set({ emptyPromptWarned: true });
+        toast.warning(translateUI("An empty prompt can still consume Anlas."));
+      }
       if (get().preferences.confirmPaid && cost > 0 &&
           ((!get().paidAcknowledged && approved === undefined) || (approved !== undefined && cost > approved.cost))) {
         set({ pendingPayment: { settings, cost, client } });

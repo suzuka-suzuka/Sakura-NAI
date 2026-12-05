@@ -291,7 +291,7 @@
   "Image deleted": "已删除图片",
   "Failed to clear gallery": "清空图库失败",
   "V3 generations return only a final image and can't be stopped once submitted.": "V3 仅返回最终图片，请求提交后无法停止。",
-  "Describe something first — an empty prompt still costs Anlas.": "请先填写提示词，空提示词也会消耗 Anlas。",
+  "An empty prompt can still consume Anlas.": "空提示词生成仍可能消耗 Anlas。",
   "Stopped": "已停止",
   "Could not persist images from the failed run": "无法保存失败请求中已生成的图片",
   "Select an image first": "请先选择图片",

@@ -6,6 +6,7 @@ import { extractImageMetadata, parseImage } from "../lib/nai/media";
 import { importNovelAIRecipe, recipeFromNovelAIMetadata, recipeReproductionMessage } from "../lib/nai/import-recipe";
 import { buildPayload } from "../lib/nai/payload";
 import { DEFAULT_SETTINGS, type GenerationSettings } from "../lib/nai/types";
+import { QUALITY_PRESETS } from "../lib/nai/presets";
 import { Image as NaiImage, Model, EventType, base64ToBytes } from "../lib/nai/protocol";
 import { NaiClient } from "../lib/nai/client";
 
@@ -76,11 +77,42 @@ test("metadata-free sources acquire the new effective img2img/infill recipe with
     assert.equal(meta.image, undefined); assert.equal(meta.mask, undefined); assert.equal(meta.token, undefined);
     assert.equal(meta.unknown_field, undefined);
     assert.equal(recipe.settings.model, Model.V4_5); assert.equal(recipe.settings.seed, 0);
+    assert.equal(recipe.settings.prompt, s.prompt);
+    assert.equal(recipe.settings.qualityPreset, s.qualityPreset);
+    assert.equal(recipe.settings.qualityToggle, true);
     assert.equal(recipe.settings.characters[0].prompt, "girl");
     assert.deepEqual(recipe.reproductionWarnings, [mode]); assert.equal(recipe.settings.imageSource, null);
     const rebuilt = buildPayload(recipe.settings, recipe.settings.seed);
     assert.equal(rebuilt.input, payload.input); assert.equal(rebuilt.parameters.negative_prompt, payload.parameters.negative_prompt);
     assert.equal(recipe.imageSettings?.strength, 0.4);
+  }
+});
+
+test("quality preset text at the end of an imported caption restores the preset", () => {
+  for (const preset of QUALITY_PRESETS.filter(p => p.text)) {
+    for (const base of ["cat, cherry blossoms", ""]) {
+      const caption = [base, preset.text].filter(Boolean).join(", ");
+      const recipe = recipeFromNovelAIMetadata([{ keyword: "Comment", text: JSON.stringify({
+        v4_prompt: { caption: { base_caption: caption } },
+      }) }], { width: 832, height: 1216 });
+      assert.equal(recipe.settings.prompt, base);
+      assert.equal(recipe.settings.qualityPreset, preset.value);
+      assert.equal(recipe.settings.qualityToggle, true);
+      assert.equal(buildPayload(recipe.settings, 1).input, caption);
+    }
+  }
+});
+
+test("partial or nonfinal quality tags and V5 captions that would change stay in the imported prompt", () => {
+  const preset = QUALITY_PRESETS[0].text;
+  for (const prompt of [
+    "cat, masterpiece, no text", `cat, ${preset}, rain`, `not ${preset}`,
+    `cat, Text: caption, ${preset}`, `very aesthetic, cat, ${preset}`,
+  ]) {
+    const recipe = recipeFromNovelAIMetadata([{ keyword: "Comment", text: JSON.stringify({ prompt }) }],
+      { width: 832, height: 1216 });
+    assert.equal(recipe.settings.prompt, prompt);
+    assert.equal(recipe.settings.qualityToggle, false);
   }
 });
 

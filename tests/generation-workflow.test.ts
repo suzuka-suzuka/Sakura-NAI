@@ -35,6 +35,28 @@ function setup(t: TestContext, patch: Partial<GenerationSettings> = {}) {
   return { client, generate };
 }
 
+test("an empty prompt warns once and submits through the normal generation flow", async t => {
+  const { generate } = setup(t, { prompt: "", qualityToggle: false, ucPreset: 3 });
+  const warning = t.mock.method(toast, "warning", () => "toast-id");
+
+  await useStore.getState().generate();
+  assert.equal(generate.mock.callCount(), 1);
+  assert.equal(buildPayload(generate.mock.calls[0].arguments[0], 123).input, "");
+  assert.equal(warning.mock.callCount(), 1);
+
+  await useStore.getState().generate();
+  assert.equal(generate.mock.callCount(), 2);
+  assert.equal(warning.mock.callCount(), 1);
+
+  useStore.getState().patchSettings({ steps: 29 });
+  await useStore.getState().generate();
+  assert.equal(generate.mock.callCount(), 2);
+  assert.equal(useStore.getState().pendingPayment?.cost, 30);
+  await useStore.getState().confirmPayment();
+  assert.equal(generate.mock.callCount(), 3);
+  assert.equal(warning.mock.callCount(), 1);
+});
+
 test("focused inpainting saves full output dimensions while restoring its priced detail request", async t => {
   const imageSource={dataUrl:"data:image/png;base64,source",width:640,height:768,mode:"infill" as const,mask:"mask",strength:0.7,noise:0,inpaintStrength:1,focused:true};
   const {generate}=setup(t,{model:Model.V4_5,width:1024,height:1024,imageSource});

@@ -1,10 +1,12 @@
 import { extractImageMetadata } from "./media";
 import { readImageDimensions } from "./image-decode";
 import { Model, Noise, Sampler } from "./protocol";
-import { MODEL_OPTIONS, NOISE_OPTIONS, SAMPLER_OPTIONS, V5_FULL, V5_CURATED, V5_FULL_MEDIUM, type GenerationModel } from "./models";
+import { MODEL_OPTIONS, NOISE_OPTIONS, SAMPLER_OPTIONS, V5_FULL, V5_CURATED, V5_FULL_MEDIUM, isV5Model, type GenerationModel } from "./models";
 import { DEFAULT_SETTINGS, type CharacterSetting, type GenerationSettings } from "./types";
 import { MAX_GENERATION_DIMENSION, MAX_GENERATION_PIXELS } from "./dimensions";
 import { embeddedVibes, vibesFromMetadata } from "./vibes";
+import { QUALITY_PRESETS } from "./presets";
+import { v5Prompt } from "./v5";
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -289,8 +291,22 @@ export function recipeFromNovelAIMetadata(
   if (transparent !== null) settings.transparentBackground = transparent;
   const autoText = boolean(pick(bag, "autoText"));
   if (autoText !== null) settings.autoText = autoText;
-  // PNG captions already contain expanded quality/UC text. Avoid appending them again.
+  // PNG captions already contain expanded quality/UC text.
   if (quality === null && qualityPreset === null && prompt) settings.qualityToggle = false;
+  if (prompt) {
+    const preset = QUALITY_PRESETS.find(p => p.text && (prompt === p.text || prompt.endsWith(`, ${p.text}`)));
+    if (preset) {
+      const basePrompt = prompt === preset.text ? "" : prompt.slice(0, -(preset.text.length + 2));
+      const restored = { ...settings, prompt: basePrompt, qualityPreset: preset.value, qualityToggle: true };
+      // V5 inserts quality tags before Text: and skips tags that already appear earlier.
+      if (!isV5Model(settings.model) || v5Prompt(restored) === v5Prompt({ ...settings, qualityToggle: false })) {
+        settings.prompt = basePrompt;
+        settings.qualityPreset = preset.value;
+        settings.qualityToggle = true;
+        imported.add("quality tags");
+      }
+    }
+  }
   if (ucPreset === null && hasNegativePrompt) settings.ucPreset = 3;
   const characters = readCharacters(bag);
   if (characters.length || Array.isArray(pick(bag, "characterPrompts", "character_prompts")) || Array.isArray(v4PromptCaption?.char_captions)) {
