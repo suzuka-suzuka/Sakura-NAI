@@ -297,3 +297,19 @@ test("PNG stealth alpha metadata decodes column-major bits without canvas", asyn
   const metadata = await extractImageMetadata(new Blob([bytes]));
   assert.equal(metadata.type,"NOVELAI"); assert.match(metadata.entries.find(e => e.keyword === "Comment")!.text,/cat/);
 });
+test("transport and SSE stream extract structured message fields and redact tokens", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => Response.json({
+    statusCode: 402,
+    message: "Anlas 不足：V5 免费体力已用完（test-token）",
+    error: "Anlas 不足：V5 免费体力已用完（test-token）",
+  }, { status: 402 }));
+  await assert.rejects(
+    new NaiTransport(conn).request("/ai/generate-image", res => res.text(), {}),
+    (error: Error) => error.message === "NovelAI HTTP 402: Anlas 不足：V5 免费体力已用完（[redacted]）",
+  );
+  const sseError = `event: error\ndata: ${JSON.stringify({ event_type: "error", statusCode: 502, message: "生成失败，未扣点数" })}\n\n`;
+  await assert.rejects(
+    collect(decodeStream(streamed(utf(sseError), "text/event-stream"), 1)),
+    (error: Error) => error.message === "NovelAI stream: 生成失败，未扣点数",
+  );
+});

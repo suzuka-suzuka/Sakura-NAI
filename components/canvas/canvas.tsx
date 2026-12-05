@@ -150,27 +150,41 @@ function EmptyState() {
  * verbatim whether the host is NovelAI directly or a proxy, so the copy stays neutral about which
  * credential was rejected and which side ran out of capacity.
  */
+function extractServerDetail(message: string): string | null {
+  const stripped = message.replace(/^NovelAI (?:HTTP \d{3}|stream):\s*/i, "").trim();
+  if (!stripped || stripped === message.trim() || stripped.startsWith("<") || stripped.length > 240) return null;
+  if (stripped.startsWith("{") || stripped.startsWith("[")) return null;
+  return stripped;
+}
+
 function explain(message: string): { title: string; detail: string; reconnect: boolean } {
+  const httpStatus = /^NovelAI HTTP (\d{3})\b/i.exec(message)?.[1];
+  const status = httpStatus ? Number(httpStatus) : null;
+  const serverDetail = extractServerDetail(message);
   const m = message.toLowerCase();
-  if (/401|403|unauthor|forbidden|token/.test(m))
+  if (status === 401 || status === 403 || (status === null && /unauthor|forbidden/.test(m)))
     return {
       title: translateUI("Your credentials were rejected"),
-      detail: translateUI("The key may have expired, been copied incompletely, or lost access. Re-enter it to try again."),
+      detail: serverDetail ?? translateUI("The key may have expired, been copied incompletely, or lost access. Re-enter it to try again."),
       reconnect: true,
     };
-  if (/402|429|quota|rate limit|too many/.test(m))
+  if (status === 402 || status === 429 || (status === null && /quota|rate limit|too many/.test(m)))
     return {
       title: translateUI("Out of capacity"),
-      detail: translateUI("The account is out of credit or too many requests are in flight. Wait a moment and retry."),
+      detail: serverDetail ?? translateUI("The account is out of credit or too many requests are in flight. Wait a moment and retry."),
       reconnect: false,
     };
-  if (/5\d\d|network|fetch|timeout|econn/.test(m))
+  if ((status !== null && status >= 500) || (status === null && /network|fetch|timeout|econn/.test(m)))
     return {
       title: translateUI("Couldn't reach the server"),
-      detail: translateUI("The host didn't respond. Check your connection, or the Host URL under Connect."),
-      reconnect: true,
+      detail: serverDetail ?? translateUI("The host didn't respond. Check your connection, or the Host URL under Connect."),
+      reconnect: status === null,
     };
-  return { title: translateUI("Generation failed"), detail: translateUI("The request didn't complete. Your settings are untouched."), reconnect: false };
+  return {
+    title: translateUI("Generation failed"),
+    detail: serverDetail ?? translateUI("The request didn't complete. Your settings are untouched."),
+    reconnect: false,
+  };
 }
 
 function ErrorState({ message }: { message: string }) {

@@ -189,3 +189,15 @@ test("进行中的生成遇到账户鉴权失败只标记状态，不中断既�
   await useStore.getState().runDirector("lineArt", {});
   assert.equal(useStore.getState().showConnect, true);
 });
+
+test("账户接口返回结构化 JSON 错误时展示脱敏后的具体原因，非 JSON 仍回退默认提示", async t => {
+  mockQuery(t, async () => Response.json({ statusCode: 403, message: `中转密钥已过期，请联系管理员续期 (${cfg.token})`, code: "KEY_EXPIRED" }, { status: 403 }));
+  assert.equal(await useStore.getState().connect(cfg), false);
+  assert.equal(useStore.getState().connectionStatus, "unknown");
+  assert.equal(useStore.getState().connectionError, "中转密钥已过期，请联系管理员续期 ([redacted])");
+
+  mockQuery(t, async () => Response.json({ statusCode: 401, message: "您填写的是兑换码，请先到兑换页兑换" }, { status: 401 }));
+  assert.equal(await useStore.getState().connect(cfg), false);
+  assert.equal(useStore.getState().connectionStatus, "invalid");
+  assert.equal(useStore.getState().connectionError, "您填写的是兑换码，请先到兑换页兑换");
+});

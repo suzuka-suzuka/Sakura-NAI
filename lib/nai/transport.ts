@@ -6,6 +6,21 @@ import { abortReason, createAbortScope, throwIfAborted } from "./abort";
 type Connection = { host: string; token: string; maxRetries: number; baseDelay: number };
 const TIMEOUT = 120_000;
 
+function extractErrorDetail(raw: string, token: string): string {
+  const safe = raw.replaceAll(token, "[redacted]").trim();
+  if (!safe) return "";
+  try {
+    const parsed = JSON.parse(safe) as Record<string, unknown>;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const nested = parsed.error && typeof parsed.error === "object" ? (parsed.error as Record<string, unknown>).message : undefined;
+      const text = [parsed.message, nested, typeof parsed.error === "string" ? parsed.error : undefined]
+        .find((value): value is string => typeof value === "string" && value.trim().length > 0);
+      if (text) return text.trim().slice(0, 800);
+    }
+  } catch { /* Plain text or non-JSON error body. */ }
+  return safe.slice(0, 800);
+}
+
 export class NaiTransport {
   constructor(private readonly config: Connection) {}
   // Consume the body before disposing; fetch resolves as soon as headers arrive.
@@ -42,8 +57,8 @@ export class NaiTransport {
         });
         continue;
       }
-      const detail = (await response.text()).slice(0, 800).replaceAll(cfg.token, "[redacted]");
-      throw new Error(`NovelAI HTTP ${response.status}: ${detail}`);
+      const detail = extractErrorDetail(await response.text(), cfg.token);
+      throw new Error(detail ? `NovelAI HTTP ${response.status}: ${detail}` : `NovelAI HTTP ${response.status}`);
     }
   }
   async images(path: string, body: unknown, signal?: AbortSignal) {
@@ -164,7 +179,17 @@ export async function* decodeStream(response: Response, count: number): AsyncGen
     const lines = record.split(/\r?\n/);
     const kind = lines.find(l => l.startsWith("event:"))?.slice(6).trim();
     const data = lines.filter(l => l.startsWith("data:")).map(l => l.slice(5).trimStart()).join("\n");
-    if (kind === "error") throw new Error(`NovelAI stream: ${data}`);
+    if (kind === "error") {
+      let detail = data.trim();
+      try {
+        const parsed = JSON.parse(detail) as Record<string, unknown>;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          const text = [parsed.message, parsed.error].find((v): v is string => typeof v === "string" && v.trim().length > 0);
+          if (text) detail = text.trim();
+        }
+      } catch { /* Plain text SSE error payload. */ }
+      throw new Error(`NovelAI stream: ${detail || "generation failed"}`);
+    }
     if (!data || data === "[DONE]") return null;
     const parsed = JSON.parse(data);
     return check({ ...parsed, event_type: parsed.event_type ?? kind });
