@@ -4,6 +4,8 @@ import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { DEFAULT_SETTINGS } from "../lib/nai/types";
 import { saveImages, loadImages, loadExportImage, getGalleryReport, deleteImage, clearImages, type GalleryImage } from "../lib/db/gallery";
 import { useStore } from "../lib/store";
+import { highStorageUsagePercent } from "../lib/db/storage-quota";
+import { toast } from "sonner";
 import { writeGalleryParts } from "../lib/gallery-export";
 import { ZipWriter } from "@zip.js/zip.js";
 import JSZip from "jszip";
@@ -17,6 +19,26 @@ const picture = (batchId: number, batchIndex = 0, batchSize = 1): GalleryImage =
 async function seed(count: number) {
   return saveImages(Array.from({ length: count }, (_, i) => picture(i)));
 }
+
+test("site storage warning uses the raw 90% threshold and ignores unavailable estimates", async t => {
+  let estimate: StorageEstimate = { quota: 1000, usage: 899 };
+  const storage = { estimate: async () => estimate };
+  const browser = { storage };
+  t.mock.getter(globalThis, "navigator", () => browser);
+  assert.equal(await highStorageUsagePercent(), undefined);
+  estimate.usage = 900;
+  assert.equal(await highStorageUsagePercent(), 90);
+  estimate.usage = 943;
+  assert.equal(await highStorageUsagePercent(), 94);
+  estimate = { usage: 0, quota: 0 };
+  assert.equal(await highStorageUsagePercent(), undefined);
+  estimate = { quota: 1000 };
+  assert.equal(await highStorageUsagePercent(), undefined);
+  storage.estimate = async () => { throw new Error("Storage estimate unavailable"); };
+  assert.equal(await highStorageUsagePercent(), undefined);
+  Reflect.deleteProperty(browser, "storage");
+  assert.equal(await highStorageUsagePercent(), undefined);
+});
 
 test("export reads single records even within one batch and does not include later inserts", async () => {
   await saveImages(Array.from({ length: 5 }, (_, index) => picture(1, index, 5)));
@@ -154,6 +176,17 @@ test("failed persistence keeps generated result downloadable without rethrowing"
   const saved = await useStore.getState().appendGalleryImages([picture(1)]);
   assert.ok(saved[0].id! < 0);
   assert.equal(useStore.getState().images[0].dataUrl, picture(1).dataUrl);
+});
+
+test("a gallery quota error prompts for download and keeps the unsaved image", async t => {
+  t.mock.method(console, "error", () => {});
+  const message = t.mock.method(toast, "error", () => 0);
+  const { IDBObjectStore } = await import("fake-indexeddb");
+  t.mock.method(IDBObjectStore.prototype, "add", () => { throw new DOMException("Full", "QuotaExceededError"); });
+  const [saved] = await useStore.getState().appendGalleryImages([picture(1)]);
+  assert.ok(saved.id! < 0);
+  assert.equal(useStore.getState().images[0].dataUrl, saved.dataUrl);
+  assert.match(String(message.mock.calls[0].arguments[0]), /local storage is full.*download/i);
 });
 
 test("clearing while a page is loading cannot resurrect deleted history", async () => {

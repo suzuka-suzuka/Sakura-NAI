@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { ChevronRight, Download, Lock, LockOpen, Trash2, RotateCcw } from "lucide-react";
 import { toast } from "sonner";
 import { abortReason, throwIfAborted } from "@/lib/nai/abort";
+import { highStorageUsagePercent } from "@/lib/db/storage-quota";
 import { useStore } from "@/lib/store";
 import { translateUI as t, useLocale } from "@/lib/i18n";
 import { IconButton } from "@/components/ui/icon-button";
@@ -22,6 +23,18 @@ export function HistoryPanel() {
   const exportController = useRef<AbortController | null>(null);
   useEffect(() => () => exportController.current?.abort(), []);
   const count = useStore(s => s.galleryCount);
+  const galleryOpen = useStore(s => s.galleryOpen);
+  const quotaWarningShown = useRef(false);
+  useEffect(() => {
+    if (!galleryOpen || status !== "ready" || quotaWarningShown.current) return;
+    let active = true;
+    void highStorageUsagePercent().then(percent => {
+      if (!active || percent === undefined) return;
+      quotaWarningShown.current = true;
+      toast.warning(t("This site is using about {0}% of its estimated storage quota. Export important images.", percent));
+    });
+    return () => { active = false; };
+  }, [galleryOpen, status, count]);
   const next = useStore(s => s.galleryNext), loadingMore = useStore(s => s.galleryLoadingMore), loadMore = useStore(s => s.loadMoreGallery);
   const newestId = images[0]?.id;
   const scroller = useRef<HTMLDivElement>(null);

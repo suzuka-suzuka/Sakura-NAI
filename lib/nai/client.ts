@@ -139,7 +139,14 @@ export class NaiClient {
   private readonly connection: ConnectionConfig;
   private readonly vibes: { key?: string; source: WeakRef<ReferenceImage>; encoding: VibeEncoding }[] = [];
   private activeController?: AbortController;
-  constructor(cfg: ConnectionConfig, private readonly onVibeEncoded?: (ref: ReferenceImage, encoding: VibeEncoding) => void) { this.connection = { ...cfg }; this.transport = new NaiTransport(this.connection); }
+  constructor(
+    cfg: ConnectionConfig,
+    private readonly onVibeEncoded?: (ref: ReferenceImage, encoding: VibeEncoding) => void,
+    private readonly onVibeCacheFull?: () => void,
+  ) {
+    this.connection = { ...cfg };
+    this.transport = new NaiTransport(this.connection);
+  }
   cancelGeneration() { this.activeController?.abort(); }
 
   async account() {
@@ -172,7 +179,7 @@ export class NaiClient {
         const encoded = new Uint8Array(bytes);
         data = bytesToBase64(encoded);
         if (!data) throw new Error("The server returned an empty encoded vibe");
-        if (key) await writeCachedVibe(key, encoded);
+        if (key) await writeCachedVibe(key, encoded, this.onVibeCacheFull);
       }
       const encoding = { model, informationExtracted: ref.informationExtracted, data };
       this.vibes.push({ key, source: new WeakRef(ref), encoding });
@@ -254,7 +261,7 @@ export class NaiClient {
         let encoding = stored ?? matchingVibeEncoding(ref, s.model, available);
         if (encoding && ref.base64) {
           const hash = await vibeFingerprint(ref);
-          if (hash) await writeCachedVibe(vibeCacheKey(hash, encoding.model, encoding.informationExtracted), encoding.data);
+          if (hash) await writeCachedVibe(vibeCacheKey(hash, encoding.model, encoding.informationExtracted), encoding.data, this.onVibeCacheFull);
         }
         encoding ??= await this.encodeVibe(ref, s.model, signal);
         if (!stored) {

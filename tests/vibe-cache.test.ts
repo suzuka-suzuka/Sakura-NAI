@@ -1,6 +1,6 @@
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { IDBFactory } from "fake-indexeddb";
+import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import { NaiClient } from "../lib/nai/client";
 import { Model } from "../lib/nai/protocol";
 import { DEFAULT_SETTINGS, type ReferenceImage } from "../lib/nai/types";
@@ -52,7 +52,21 @@ test("fresh raw imports reuse the paid encoding even when the original generatio
   assert.equal(encodes, 1);
 });
 
-test("old session and preset encodings seed the cache once and remain usable after automatic eviction", async () => {
+test("upgrading the cache keeps v1 encodings and backfills missing encodings from saved references", async () => {
+  await new Promise<void>((resolve, reject) => {
+    const open = indexedDB.open("sakura-vibe-cache", 1);
+    open.onupgradeneeded = () => {
+      const data = open.result.createObjectStore("data");
+      const meta = open.result.createObjectStore("meta");
+      meta.createIndex("recent", "order");
+      data.add(Uint8Array.of(4), "existing");
+      meta.put({ size: 161, order: 1 }, "existing");
+      meta.put({ bytes: 161, sequence: 1 }, "budget");
+      meta.put(true, "backfilled");
+    };
+    open.onsuccess = () => { open.result.close(); resolve(); };
+    open.onerror = () => reject(open.error);
+  });
   const encoding = { model, informationExtracted: 1, data: "AQID" };
   const saved = { ...raw(), encodings: [encoding] };
   const preset = createStylePreset("saved style", "vibe", settings(saved));
@@ -60,24 +74,50 @@ test("old session and preset encodings seed the cache once and remain usable aft
   await backfillVibeCache([saved, { ...raw(), base64: "", encodings: [encoding] }]);
   const key = vibeCacheKey((await vibeFingerprint(raw()))!, model, 1);
   assert.equal(await readCachedVibe(key), encoding.data);
-  // 32 MiB minus a little metadata leaves no room for the older entry.
-  await writeCachedVibe("large", new Uint8Array(32 * 1024 * 1024 - 256));
-  assert.equal(await readCachedVibe(key), undefined);
-  await backfillVibeCache([saved]);
-  assert.equal(await readCachedVibe(key), undefined);
+  assert.equal(await readCachedVibe("existing"), "BA==");
   useStore.setState({ stylePresets: await loadStyleLibrary() });
   assert.deepEqual((await resolveSavedVibes([raw()], model))[0].encodings, [encoding]);
   assert.deepEqual(await loadStyleLibrary(), [preset]);
 });
 
-test("the 32 MiB budget evicts by access order, counts duplicate writes once, and skips oversized entries", async () => {
-  const tenMiB = new Uint8Array(10 * 1024 * 1024);
-  await Promise.all(["first", "second", "third"].map(key => writeCachedVibe(key, tenMiB)));
-  await writeCachedVibe("first", tenMiB);
-  assert.ok(await readCachedVibe("second"));
-  await writeCachedVibe("fourth", tenMiB);
-  assert.equal(await readCachedVibe("third"), undefined);
-  await writeCachedVibe("oversized", new Uint8Array(32 * 1024 * 1024 + 1));
-  assert.equal(await readCachedVibe("oversized"), undefined);
-  for (const key of ["first", "second", "fourth"]) assert.ok(await readCachedVibe(key));
+test("encodings larger than the former 32 MiB budget are saved alongside older entries", async () => {
+  const large = new Uint8Array(32 * 1024 * 1024 + 1);
+  await writeCachedVibe("first", "AQID");
+  assert.equal(await writeCachedVibe("large", large), true);
+  assert.equal((await readCachedVibe("large"))?.length, 4 * Math.ceil(large.length / 3));
+  assert.equal(await readCachedVibe("first"), "AQID");
+});
+
+test("concurrent writes for the same key keep the first stored encoding", async () => {
+  const writes = await Promise.all([writeCachedVibe("same", "AQID"), writeCachedVibe("same", "BA==")]);
+  assert.deepEqual(writes, [true, true]);
+  assert.equal(await readCachedVibe("same"), "AQID");
+});
+
+test("a full Vibe cache reports the failed write and generation reuses the encoding in memory", async t => {
+  t.mock.method(IDBObjectStore.prototype, "add", () => { throw new DOMException("Full", "QuotaExceededError"); });
+  const warn = t.mock.fn();
+  const client = new NaiClient(cfg, undefined, warn);
+  let encodes = 0;
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    if (url.endsWith("/ai/encode-vibe")) {
+      encodes++;
+      return new Response(Uint8Array.of(1));
+    }
+    assert.deepEqual(JSON.parse(String(init.body)).parameters.reference_image_multiple, ["AQ=="]);
+    return Response.json({ images: [{ image: png }] });
+  });
+  for (let i = 0; i < 2; i++) {
+    for await (const event of (await client.generate(settings(raw()), false)).events) assert.ok(event.image);
+  }
+  assert.equal(encodes, 1);
+  assert.equal(warn.mock.callCount(), 1);
+  assert.equal(await readCachedVibe(vibeCacheKey((await vibeFingerprint(raw()))!, model, 1)), undefined);
+});
+
+test("unrelated cache failures do not report a full disk", async t => {
+  const warn = t.mock.fn();
+  t.mock.method(IDBObjectStore.prototype, "add", () => { throw new DOMException("Denied", "SecurityError"); });
+  assert.equal(await writeCachedVibe("key", "AQID", warn), undefined);
+  assert.equal(warn.mock.callCount(), 0);
 });

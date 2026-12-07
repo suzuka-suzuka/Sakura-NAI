@@ -2,8 +2,8 @@ import { base64ToBytes, bytesToBase64 } from "../nai/protocol";
 import { isV4Model, type GenerationModel } from "../nai/models";
 import type { ReferenceImage, VibeEncoding } from "../nai/types";
 import { matchingVibeEncoding, rememberEncoding, vibeEncoding } from "../nai/vibes";
+import { isQuotaExceeded } from "./storage-quota";
 
-const MAX_BYTES = 32 * 1024 * 1024;
 const fingerprints = new WeakMap<ReferenceImage, Promise<string | undefined>>();
 
 export function vibeFingerprint(ref: ReferenceImage) {
@@ -25,50 +25,43 @@ function request<T>(req: IDBRequest<T>): Promise<T> {
   });
 }
 
-// Keep access times separate so a cache hit only rewrites small metadata.
-async function access<T>(work: (data: IDBObjectStore, meta: IDBObjectStore) => Promise<T>): Promise<T | undefined> {
+async function access<T>(store: "data" | "meta", mode: IDBTransactionMode,
+  work: (records: IDBObjectStore) => Promise<T>, onQuotaExceeded?: () => void): Promise<T | undefined> {
   if (typeof indexedDB === "undefined") return;
   let db: IDBDatabase | undefined;
   try {
-    const open = indexedDB.open("sakura-vibe-cache", 1);
+    const open = indexedDB.open("sakura-vibe-cache", 2);
     open.onupgradeneeded = () => {
-      open.result.createObjectStore("data");
-      open.result.createObjectStore("meta").createIndex("recent", "order");
+      const db = open.result;
+      if (!db.objectStoreNames.contains("data")) db.createObjectStore("data");
+      // Drop v1 eviction bookkeeping and let saved references seed any missing encodings again.
+      if (db.objectStoreNames.contains("meta")) db.deleteObjectStore("meta");
+      db.createObjectStore("meta");
     };
     db = await request(open);
-    const tx = db.transaction(["data", "meta"], "readwrite");
+    const tx = db.transaction(store, mode);
     const committed = new Promise<void>((resolve, reject) => {
       tx.oncomplete = () => resolve();
       tx.onabort = () => reject(tx.error);
     });
-    const result = work(tx.objectStore("data"), tx.objectStore("meta")).catch(error => {
+    const result = work(tx.objectStore(store)).catch(error => {
       try { tx.abort(); } catch { /* already aborted */ }
       throw error;
     });
     return (await Promise.all([result, committed]))[0];
-  } catch {
+  } catch (error) {
     // Storage can be unavailable or full. The active reference still carries its encoding.
+    if (isQuotaExceeded(error)) onQuotaExceeded?.();
     return undefined;
   } finally { db?.close(); }
 }
-
-type Budget = { bytes: number; sequence: number };
-const budget = async (meta: IDBObjectStore): Promise<Budget> =>
-  (await request(meta.get("budget"))) ?? { bytes: 0, sequence: 0 };
 
 export function vibeCacheKey(hash: string, model: GenerationModel, informationExtracted: number) {
   return `${hash}/${model}/${informationExtracted}`;
 }
 
 export async function readCachedVibe(key: string): Promise<string | undefined> {
-  const bytes = await access(async (data, meta) => {
-    const entry = await request(meta.get(key));
-    if (!entry) return;
-    const totals = await budget(meta);
-    meta.put({ ...entry, order: ++totals.sequence }, key);
-    meta.put(totals, "budget");
-    return request<Uint8Array | undefined>(data.get(key));
-  });
+  const bytes = await access("data", "readonly", data => request<Uint8Array | undefined>(data.get(key)));
   return bytes && bytesToBase64(bytes);
 }
 
@@ -97,43 +90,25 @@ export async function restoreCachedVibes(refs: ReferenceImage[], model: Generati
   return result;
 }
 
-export async function writeCachedVibe(key: string, value: Uint8Array | string) {
-  return access(async (data, meta) => {
-    const totals = await budget(meta);
-    const previous = await request(meta.get(key));
-    if (previous) {
-      meta.put({ ...previous, order: ++totals.sequence }, key);
-      meta.put(totals, "budget");
-      return true;
+export async function writeCachedVibe(key: string, value: Uint8Array | string, onQuotaExceeded?: () => void) {
+  return access("data", "readwrite", async data => {
+    if (await request(data.getKey(key)) === undefined) {
+      const bytes = typeof value === "string" ? base64ToBytes(value) : value;
+      await request(data.add(bytes, key));
     }
-    // Count the binary payload and budget space for keys and per-entry metadata.
-    const bytes = typeof value === "string" ? base64ToBytes(value) : value;
-    const size = bytes.byteLength + key.length * 4 + 128;
-    if (size > MAX_BYTES) return;
-    while (totals.bytes + size > MAX_BYTES) {
-      const oldest = await request(meta.index("recent").openCursor());
-      if (!oldest) throw new Error("Incomplete Vibe cache index");
-      totals.bytes -= oldest.value.size;
-      data.delete(oldest.primaryKey);
-      oldest.delete();
-    }
-    data.put(bytes, key);
-    meta.put({ size, order: ++totals.sequence }, key);
-    totals.bytes += size;
-    meta.put(totals, "budget");
     return true;
-  });
+  }, onQuotaExceeded);
 }
 
-export async function backfillVibeCache(refs: ReferenceImage[]) {
-  if (!globalThis.crypto?.subtle || await access((_, meta) => request(meta.get("backfilled")))) return;
+export async function backfillVibeCache(refs: ReferenceImage[], onQuotaExceeded?: () => void) {
+  if (!globalThis.crypto?.subtle || await access("meta", "readonly", meta => request(meta.get("backfilled")))) return;
   for (const ref of refs) {
     if (!ref.base64 || !ref.encodings?.length) continue;
     const hash = await vibeFingerprint(ref);
     if (!hash) continue;
     for (const encoding of ref.encodings) {
-      if (!await writeCachedVibe(vibeCacheKey(hash, encoding.model, encoding.informationExtracted), encoding.data)) return;
+      if (!await writeCachedVibe(vibeCacheKey(hash, encoding.model, encoding.informationExtracted), encoding.data, onQuotaExceeded)) return;
     }
   }
-  await access((_, meta) => request(meta.put(true, "backfilled")));
+  await access("meta", "readwrite", meta => request(meta.put(true, "backfilled")));
 }

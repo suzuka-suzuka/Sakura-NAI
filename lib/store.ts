@@ -34,6 +34,7 @@ import type { StyleImportCandidate } from "@/lib/style-import";
 import type { StylePreset } from "@/lib/style-presets";
 import { loadStyleLibrary, saveStyleLibrary, loadReferenceSession, saveReferenceSession } from "@/lib/db/style-library";
 import { backfillVibeCache, restoreCachedVibes } from "@/lib/db/vibe-cache";
+import { isQuotaExceeded } from "@/lib/db/storage-quota";
 import { rememberEncoding, vibeEncoding, MAX_VIBES } from "@/lib/nai/vibes";
 import { isCompactLayout } from "@/lib/use-compact-layout";
 import {
@@ -205,6 +206,10 @@ export async function resolveSavedVibes(refs: ReferenceImage[], model: Generatio
   const sources = settings.vibe.concat(stylePresets.flatMap(preset => preset.kind === "vibe" ? preset.vibes : []));
   return restoreCachedVibes(refs, model, sources, client?.cachedVibe);
 }
+function warnVibeCacheFull() {
+  toast.warning(translateUI("Local storage is full. This Vibe encoding could not be cached. Importing the original image again may cost Anlas."), { id: "vibe-cache-full", duration: 10000 });
+}
+
 function newClient(cfg: ConnectionConfig) {
   return new NaiClient(cfg, (ref, encoding) => {
     const state = useStore.getState();
@@ -225,7 +230,7 @@ function newClient(cfg: ConnectionConfig) {
     });
     libraryWrite = pending;
     void pending.catch(() => toast.error(translateUI("The new Vibe encoding could not be saved to your preset library.")));
-  });
+  }, warnVibeCacheFull);
 }
 
 function checkAnlasBalance(cost: number, account: AccountInfo | null): boolean {
@@ -425,7 +430,10 @@ export const useStore = create<Store>()((set, get) => ({
       console.error("Could not save generated images", e);
       // A failed local write must not discard a paid generation or retry the request.
       saved = images.map((image, i) => ({ ...image, id: -(Date.now() + i) }));
-      toast.error(translateUI("Images generated, but local history could not be saved. Download the current images before generating again or leaving."), { duration: 12000 });
+      const message = isQuotaExceeded(e)
+        ? translateUI("Local storage is full. Download these generated images before generating again or leaving.")
+        : translateUI("Images generated, but local history could not be saved. Download the current images before generating again or leaving.");
+      toast.error(message, { duration: 12000 });
     }
     set(s => {
       const images = [...saved.slice().reverse(), ...s.images.filter(image => (image.id ?? 0) >= 0)];
@@ -925,7 +933,7 @@ export const useStore = create<Store>()((set, get) => ({
       const current = get().settings;
       const untouched = current.vibe === initialReferences.vibe && current.directorReference === initialReferences.directorReference;
       set({ stylePresets, styleStatus: "ready", ...(references && untouched ? { settings: { ...current, ...references } } : {}) });
-      await backfillVibeCache((references?.vibe ?? []).concat(stylePresets.flatMap(preset => preset.kind === "vibe" ? preset.vibes : [])));
+      await backfillVibeCache((references?.vibe ?? []).concat(stylePresets.flatMap(preset => preset.kind === "vibe" ? preset.vibes : [])), warnVibeCacheFull);
     }).catch(() => { set({ styleStatus: "error" }); });
 
     if (cfg) {
