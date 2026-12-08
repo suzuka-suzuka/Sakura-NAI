@@ -71,6 +71,7 @@ export type GenerationSettings = {
   nSamples: number;
   dynamicThresholding: boolean;
   autoSmea: boolean;
+  smeaDyn: boolean;
   varietyPlus: boolean;
   transparentBackground: boolean;
   autoText: boolean;
@@ -101,6 +102,7 @@ export const DEFAULT_SETTINGS: GenerationSettings = {
   nSamples: 1,
   dynamicThresholding: false,
   autoSmea: false,
+  smeaDyn: false,
   varietyPlus: false,
   transparentBackground: false,
   autoText: true,

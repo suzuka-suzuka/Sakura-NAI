@@ -12,7 +12,8 @@ import { decodeStream, decodeImages, NaiTransport } from "../lib/nai/transport";
 import { extractImageMetadata, prepareDirectorReference } from "../lib/nai/media";
 import { recipeFromNovelAIMetadata } from "../lib/nai/import-recipe";
 import { NaiClient } from "../lib/nai/client";
-import { validateStoredReferences } from "../lib/style-presets";
+import { applyStylePreset, createStylePreset, validateStoredPresets, validateStoredReferences } from "../lib/style-presets";
+import { estimateCost, type AccountInfo } from "../lib/nai/cost";
 
 const settings = (patch: Partial<GenerationSettings> = {}): GenerationSettings => ({ ...DEFAULT_SETTINGS, model: V5_FULL, prompt: "1girl", ...patch });
 const char = (uc = "") => ({ prompt: 'girl holding "Hello"', uc, enabled: true, center: { x: 0.123, y: 0.789 } });
@@ -66,6 +67,53 @@ test("legacy builders preserve generation settings, V4+ captions and V3 SMEA", (
     assert.equal(Boolean(p.v4_prompt), model !== Model.V3 && model !== Model.FURRY);
   }
 });
+test("V3 SMEA selection sends and prices the same effective mode", () => {
+  const account: AccountInfo = { tier: 1, active: true, anlas: 100, usage: null };
+  const dimensions = { width: 832, height: 1216, steps: 23 };
+  for (const model of [Model.V3, Model.FURRY]) {
+    for (const [autoSmea, smeaDyn, price] of [[false, false, 17], [true, false, 21], [true, true, 24]] as const) {
+      const s = settings({ model, sampler: Sampler.EULER_ANC, ...dimensions, nSamples: 2, autoSmea, smeaDyn });
+      const p = buildPayload(s, 1).parameters;
+      assert.deepEqual([p.sm, p.sm_dyn], [autoSmea, smeaDyn]);
+      assert.equal(estimateCost(s, account).total, price * 2);
+      assert.equal(estimateCost(s, { ...account, tier: 3 }).total, price);
+    }
+  }
+
+  const v3 = settings({ model: Model.V3, ...dimensions, autoSmea: true, smeaDyn: true });
+  for (const s of [
+    { ...v3, model: Model.V4 },
+    { ...v3, sampler: Sampler.DDIM },
+    ...(["img2img", "infill"] as const).map(mode => ({ ...v3, imageSource: {
+      mode, dataUrl: "image", mask: "mask", width: 832, height: 1216, strength: 1, inpaintStrength: 1, noise: 0,
+    } })),
+  ]) {
+    const p = buildPayload(s, 1).parameters;
+    assert.deepEqual([p.sm, p.sm_dyn], [false, false]);
+    assert.equal(estimateCost(s, account).total, 17);
+  }
+  assert.equal(buildPayload({ ...v3, model: V5_FULL }, 1).parameters.sm_dyn, undefined);
+});
+
+test("V3 image recipes and settings presets preserve DYN and read older SMEA presets", () => {
+  const fromMetadata = (flags: Record<string, boolean>) => recipeFromNovelAIMetadata([{
+    keyword: "Comment", text: JSON.stringify({ prompt: "cat", model: Model.V3, ...flags }),
+  }], { width: 832, height: 1216 }).settings;
+  const dyn = fromMetadata({ sm: true, sm_dyn: true });
+  assert.equal(buildPayload(dyn, 1).parameters.sm_dyn, true);
+  const regular = fromMetadata({ sm: true });
+  assert.deepEqual([regular.autoSmea, regular.smeaDyn], [true, false]);
+
+  const preset = createStylePreset("DYN", "settings", dyn);
+  const [restored] = validateStoredPresets([preset]);
+  assert.equal(buildPayload(applyStylePreset(DEFAULT_SETTINGS, restored), 1).parameters.sm_dyn, true);
+  assert.equal(preset.kind, "settings");
+  const { smeaDyn: _smeaDyn, ...oldSettings } = preset.settings;
+  const [legacy] = validateStoredPresets([{ ...preset, settings: oldSettings }]);
+  const oldPayload = buildPayload(applyStylePreset(DEFAULT_SETTINGS, legacy), 1).parameters;
+  assert.deepEqual([oldPayload.sm, oldPayload.sm_dyn], [true, false]);
+});
+
 test("MessagePack streams survive split headers/bodies, multiple samples and duplicate finals", async () => {
   const bytes = concat(frame({ ...final(), event_type: "intermediate" }), frame(final(1)), frame(final(1)), frame(final(0)));
   const events = await collect(decodeStream(streamed(bytes), 2));

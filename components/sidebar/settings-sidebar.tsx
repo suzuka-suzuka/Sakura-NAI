@@ -5,7 +5,7 @@ import { Menu, X, ChevronDown, RotateCcw, KeyRound, Settings2, PanelLeftClose, D
 import { isMediumModel } from "@/lib/nai/models";
 import { useStore } from "@/lib/store";
 import { translateUI as t, useLocale } from "@/lib/i18n";
-import { SAMPLER_OPTIONS, NOISE_OPTIONS, isV5Model, isV4Model } from "@/lib/nai/models";
+import { SAMPLER_OPTIONS, NOISE_OPTIONS, isV5Model, isV4Model, supportsSmea } from "@/lib/nai/models";
 import { DEFAULT_SETTINGS } from "@/lib/nai/types";
 import { IconButton } from "@/components/ui/icon-button";
 import { Button } from "@/components/ui/button";
@@ -24,6 +24,7 @@ function SamplingPanel() {
   const s = useStore(st => st.settings), patch = useStore(st => st.patchSettings);
   const selected = useStore(st => st.selectedImage);
   const modern = isV5Model(s.model) || isV4Model(s.model);
+  const smeaAvailable = supportsSmea(s);
   return <div className="space-y-4 px-3 pb-3">
     <NumericSlider label={t("Steps")} disabled={isMediumModel(s.model)} value={isMediumModel(s.model) ? 14 : s.steps} min={1} max={50} onChange={steps => patch({ steps })} />
     {!isV5Model(s.model) && <button type="button" aria-pressed={s.varietyPlus} title={t("Variety+ increases variation without an extra Anlas charge.")} onClick={() => patch({ varietyPlus: !s.varietyPlus })} className={`float-right rounded px-2 py-1 text-[11px] font-semibold ${s.varietyPlus ? "bg-yellow-200 text-yellow-950" : "bg-surface-3 text-muted"}`}>Variety+</button>}
@@ -39,7 +40,16 @@ function SamplingPanel() {
     <details><summary className="cursor-pointer text-xs text-muted">{t("Advanced settings")}</summary><div className="mt-4 space-y-4">
       <NumericSlider label={t("Guidance rescale")} min={0} max={1} step={0.01} disabled={isMediumModel(s.model)} value={isMediumModel(s.model) ? 0 : s.cfgRescale} onChange={cfgRescale => patch({ cfgRescale })} />
       {!isV5Model(s.model) && <label className="block text-xs">{t("Noise schedule")}<Select value={s.noiseSchedule} onChange={e => patch({ noiseSchedule: e.target.value as typeof s.noiseSchedule })}>{NOISE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</Select></label>}
-      {!modern && <><SwitchRow label={t("Dynamic thresholding")} checked={s.dynamicThresholding} onCheckedChange={dynamicThresholding => patch({ dynamicThresholding })} /><SwitchRow label={t("Auto SMEA")} checked={s.autoSmea} onCheckedChange={autoSmea => patch({ autoSmea })} /></>}
+      {!modern && <SwitchRow label={t("Dynamic thresholding")} checked={s.dynamicThresholding} onCheckedChange={dynamicThresholding => patch({ dynamicThresholding })} />}
+      {!modern && <label className="block text-xs">
+        SMEA
+        <Select disabled={!smeaAvailable} value={smeaAvailable && s.autoSmea ? (s.smeaDyn ? "dyn" : "smea") : "off"}
+          onChange={e => patch({ autoSmea: e.target.value !== "off", smeaDyn: e.target.value === "dyn" })}>
+          <option value="off">{t("Off")}</option>
+          <option value="smea">SMEA</option>
+          <option value="dyn">SMEA DYN</option>
+        </Select>
+      </label>}
     </div></details>
   </div>;
 }
@@ -80,7 +90,7 @@ export function SettingsSidebar() {
     <div className="shrink-0 border-t border-border-soft bg-surface p-3">
       <div className="mb-3 rounded border border-border-soft bg-surface-2/40">
         {sampling ? <>
-          <div className="flex items-center justify-between px-3 py-2 text-xs text-muted"><span>{t("AI settings")}</span><div className="flex"><IconButton size="sm" label={t("Reset sampling settings")} onClick={() => patch({ steps: DEFAULT_SETTINGS.steps, scale: DEFAULT_SETTINGS.scale, seed: -1, sampler: DEFAULT_SETTINGS.sampler, cfgRescale: 0, varietyPlus: false })}><RotateCcw /></IconButton><IconButton size="sm" label={t("Collapse sampling")} onClick={() => setSampling(false)}><ChevronDown /></IconButton></div></div>
+          <div className="flex items-center justify-between px-3 py-2 text-xs text-muted"><span>{t("AI settings")}</span><div className="flex"><IconButton size="sm" label={t("Reset sampling settings")} onClick={() => patch({ steps: DEFAULT_SETTINGS.steps, scale: DEFAULT_SETTINGS.scale, seed: -1, sampler: DEFAULT_SETTINGS.sampler, cfgRescale: 0, varietyPlus: false, autoSmea: false, smeaDyn: false })}><RotateCcw /></IconButton><IconButton size="sm" label={t("Collapse sampling")} onClick={() => setSampling(false)}><ChevronDown /></IconButton></div></div>
           <div className="max-h-[45dvh] overflow-y-auto"><SamplingPanel /></div>
         </> : <CompactSampling onExpand={() => setSampling(true)} />}
       </div>

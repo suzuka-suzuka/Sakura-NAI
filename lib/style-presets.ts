@@ -32,7 +32,7 @@ const settingsSchema = promptSchema.extend({
   steps: z.number().int().min(1).max(50), seed: z.number().int().min(-1).max(4294967295),
   sampler: z.enum(SAMPLER_OPTIONS.map(option => option.value)), noiseSchedule: z.enum(NOISE_OPTIONS.map(option => option.value)),
   scale: z.number().min(0).max(100), cfgRescale: unit, nSamples: z.number().int().min(1).max(8),
-  dynamicThresholding: z.boolean(), autoSmea: z.boolean(), varietyPlus: z.boolean(), transparentBackground: z.boolean(), useCoords: z.boolean(),
+  dynamicThresholding: z.boolean(), autoSmea: z.boolean(), smeaDyn: z.boolean().default(false), varietyPlus: z.boolean(), transparentBackground: z.boolean(), useCoords: z.boolean(),
   normalizeReferenceStrength: z.boolean().default(false),
 }).refine(s => s.width * s.height <= MAX_GENERATION_PIXELS, "Image dimensions exceed the generation limit.");
 const common = { name: z.string().trim().min(1).max(200), id: z.string().max(200), createdAt: z.string().max(100) };

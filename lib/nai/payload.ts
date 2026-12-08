@@ -1,5 +1,5 @@
 import { effectiveEffortSettings } from "./effort";
-import { isV4Model, isV5Model, maxCharacters } from "./models";
+import { isV4Model, isV5Model, maxCharacters, supportsSmea } from "./models";
 import { Model, Sampler, type GenerationPayload } from "./protocol";
 import type { GenerationSettings } from "./types";
 import { qualityText, negativeText } from "./presets";
@@ -24,12 +24,13 @@ export function buildPayload(s: GenerationSettings, seed: number): GenerationPay
   const prompt = modern && s.promptMode === "furry" && !/^\s*fur dataset\b/i.test(s.prompt) ? `fur dataset, ${s.prompt}` : s.prompt;
   const input = [prompt, qualityText(s)].filter(Boolean).join(", ");
   const negative = [negativeText(s), s.negativePrompt].filter(Boolean).join(", ");
+  const smea = supportsSmea(s) && s.autoSmea;
   const parameters: Record<string, unknown> = {
     params_version: 3, width: s.width, height: s.height, seed, steps: s.steps, scale: s.scale,
     n_samples: s.nSamples, sampler: modern && s.sampler === Sampler.DDIM ? Sampler.EULER_ANC : s.sampler,
     noise_schedule: s.noiseSchedule, cfg_rescale: s.cfgRescale,
     negative_prompt: negative, ucPreset: s.ucPreset, qualityToggle: s.qualityToggle,
-    sm: !modern && s.autoSmea, sm_dyn: false, dynamic_thresholding: !modern && s.dynamicThresholding,
+    sm: smea, sm_dyn: smea && s.smeaDyn === true, dynamic_thresholding: !modern && s.dynamicThresholding,
     legacy: false, legacy_v3_extend: false, add_original_image: true,
   };
   if (s.varietyPlus) parameters.skip_cfg_above_sigma = (s.model === Model.V4_5 || s.model === Model.V4_5_CUR ? 58 : 19) * Math.sqrt(s.width * s.height / (832 * 1216));

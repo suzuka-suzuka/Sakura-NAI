@@ -1,5 +1,5 @@
 import { effectiveEffortSettings } from "./effort";
-import { isV4Model, isV5Model, isMediumModel } from "./models";
+import { isV4Model, isV5Model, isMediumModel, supportsSmea } from "./models";
 import { activePreciseReferences } from "./precise-reference";
 import type { GenerationSettings } from "./types";
 import { imageToolOutputSize } from "./image-tools";
@@ -73,11 +73,12 @@ export function estimateCost(s: GenerationSettings, account: AccountInfo | null,
   const billed = s.imageSource?.mode === "infill" && s.imageSource.focused ? s : imageToolOutputSize(s);
   const area = billed.width * billed.height;
   const free = opus && allowance && area <= 1048576 && s.steps <= 28;
-  const smea = !s.imageSource && !v5 && !isV4Model(s.model) && s.autoSmea;
+  const smea = supportsSmea(s) && s.autoSmea;
+  const smeaMultiplier = smea ? (s.smeaDyn ? 1.4 : 1.2) : 1;
   const strength = s.imageSource ? s.imageSource.mode === "infill" ? s.imageSource.inpaintStrength : s.imageSource.strength : 1;
   const rawBase = 2.951823174884865e-6 * area + 5.753298233447344e-7 * area * (medium ? 23 : s.steps);
   const modelBase = medium ? rawBase / 1.75 : Math.ceil(rawBase);
-  const perImage = Math.max(2, Math.ceil(modelBase * (smea ? 1.2 : 1) * (v5 ? 1.5 : 1) * strength));
+  const perImage = Math.max(2, Math.ceil(modelBase * smeaMultiplier * (v5 ? 1.5 : 1) * strength));
   const base = perImage * Math.max(0, s.nSamples - (free ? 1 : 0));
   const director = activePreciseReferences(s).length;
   const useVibes = !director && isV4Model(s.model) && s.imageSource?.mode !== "infill";
