@@ -18,6 +18,7 @@ import { Lightbox } from "./canvas/lightbox";
 import { DirectorModal } from "./canvas/director-modal";
 import { HistoryPanel } from "./gallery/history-panel";
 import { CommandPalette } from "./command-palette";
+import { MaintenanceNotice } from "./maintenance-notice";
 import { IconButton } from "./ui/icon-button";
 import { cn } from "@/lib/utils";
 import type { ConnectionOptions } from "@/lib/connection-options";
@@ -130,11 +131,14 @@ export function Studio({ connectionOptions }: { connectionOptions: ConnectionOpt
           </div>
         </aside>
 
-        <section className="relative z-0 min-w-0 flex-1 bg-bg" aria-busy={isGenerating}>
-          {showPositions ? <CharacterPositions /> : <Canvas />}
-          {/* Listens on window, draws here — a recipe PNG can be dropped anywhere in the studio,
-              but the invitation appears over the stage. */}
-          <RecipeDropzone />
+        <section className="relative z-0 flex min-w-0 flex-1 flex-col bg-bg" aria-busy={isGenerating}>
+          <MaintenanceNotice />
+          <div className="relative min-h-0 flex-1">
+            {showPositions ? <CharacterPositions /> : <Canvas />}
+            {/* Listens on window, draws here — a recipe PNG can be dropped anywhere in the studio,
+                but the invitation appears over the stage. */}
+            <RecipeDropzone />
+          </div>
         </section>
 
         <aside
