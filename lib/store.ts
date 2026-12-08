@@ -843,7 +843,7 @@ export const useStore = create<Store>()((set, get) => ({
         const account = get().account;
         const enhanced: GenerationSettings = { ...toolSettings, nSamples: 1,
           imageSource: { dataUrl: selectedImage.dataUrl, width, height, mode: "img2img", strength: 0.2, noise: 0, inpaintStrength: 1 } };
-        const cost = kind === "upscale" ? upscaleCost(width, height, account)
+        const cost = kind === "upscale" ? upscaleCost(width, height)
           : kind === "enhance" ? estimateCost(enhanced, account, client!.uncachedVibes(enhanced)).total
           : augmentCost(width, height, kind === "backgroundRemoval", account);
         if (cost === null) throw new Error("Upscale input must not exceed 3,145,728 pixels");

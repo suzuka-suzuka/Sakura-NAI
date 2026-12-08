@@ -256,10 +256,9 @@ test("V4.5 Variety+ sends the model-specific sigma at the actual request size an
   assert.equal(imported.settings.varietyPlus,true);
 });
 
-test("Opus small-image upscale discount requires an active known subscription", () => {
-  const opus={tier:3,active:true,anlas:1000,usage:null};
-  assert.equal(upscaleCost(640,640,opus),0);assert.equal(upscaleCost(640,704,opus),1);
-  assert.equal(upscaleCost(512,512,null),1);assert.equal(upscaleCost(512,512,{...opus,active:false}),1);
+test("dedicated upscale prices small sources at one Anlas", () => {
+  assert.equal(upscaleCost(448, 768), 1);
+  assert.equal(upscaleCost(640, 640), 1);
 });
 
 test("focused inpainting surrounds a detail mask with context but bills the selected request canvas", () => {

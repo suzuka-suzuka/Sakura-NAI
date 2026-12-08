@@ -408,9 +408,12 @@ test("a missing balance keeps the existing paid confirmation instead of claiming
   assert.equal(useStore.getState().pendingPayment?.cost, 30);
 });
 test("paid director tools refresh points and reject shortages before loading or submitting the image", async t => {
-  for (const kind of ["backgroundRemoval", "lineArt", "upscale", "enhance"] as const) {
+  for (const [kind, width, height] of [
+    ["backgroundRemoval", 1536, 1536], ["lineArt", 1536, 1536],
+    ["upscale", 448, 768], ["enhance", 1536, 1536],
+  ] as const) {
     const { client } = setup(t);
-    const selected = { ...oldImage, settings: settings({ width: 1536, height: 1536, steps: 29 }) };
+    const selected = { ...oldImage, settings: settings({ width, height, steps: 29 }) };
     t.mock.method(client, "account", async () => ({ ...opus, anlas: 0 }));
     const fetchImage = t.mock.method(globalThis, "fetch", async () => { throw new Error("Image must not be loaded"); });
     const error = t.mock.method(toast, "error", () => "toast-id");
@@ -418,7 +421,9 @@ test("paid director tools refresh points and reject shortages before loading or 
     assert.equal(fetchImage.mock.callCount(), 0);
     assert.equal(useStore.getState().isDirectorProcessing, false);
     assert.equal(useStore.getState().directorKind, null);
-    assert.match(String(error.mock.calls[0].arguments[0]), /^Insufficient points:/);
+    const message = String(error.mock.calls[0].arguments[0]);
+    assert.match(message, /^Insufficient points:/);
+    if (kind === "upscale") assert.equal(message, "Insufficient points: this operation needs 1 points, but only 0 remain.");
     fetchImage.mock.restore();
     error.mock.restore();
   }

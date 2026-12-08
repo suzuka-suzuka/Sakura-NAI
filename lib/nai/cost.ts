@@ -36,15 +36,10 @@ export function parseAccount(value: unknown): AccountInfo {
 
 export type CostEstimate = { total: number; base: number; references: number; encoding: number; accountKnown: boolean; usesAllowance: boolean; valid: boolean };
 /** Current dedicated V5 2x upscaler; the input pixel count selects the price tier. */
-export function upscaleCost(width: number, height: number, account: AccountInfo | null = null): number | null {
-  const area=width*height;
-  if (!Number.isFinite(area) || area<=0 || area>3145728) return null;
-  if (activeSubscription(account) && account?.tier === 3 && area <= 640 * 640) return 0;
-  return area<=1048576 ? 1 : area<=1747627 ? 2 : area<=2446678 ? 3 : 4;
-}
-function activeSubscription(account: AccountInfo | null) {
-  return !!account && ([1, 2, 3, 4].includes(account.accountType ?? 0) ||
-    (account.expiresAt !== undefined ? account.expiresAt > Date.now() / 1000 : account.active));
+export function upscaleCost(width: number, height: number): number | null {
+  const area = width * height;
+  if (!Number.isFinite(area) || area <= 0 || area > 3_145_728) return null;
+  return area <= 1_048_576 ? 1 : area <= 1_747_627 ? 2 : area <= 2_446_678 ? 3 : 4;
 }
 export function augmentCost(width: number, height: number, backgroundRemoval: boolean, account: AccountInfo | null) {
   const area = Math.max(1048576, Math.min(3145728, width * height));
