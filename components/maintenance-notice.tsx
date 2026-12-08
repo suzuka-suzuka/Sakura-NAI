@@ -9,6 +9,7 @@ import { IconButton } from "@/components/ui/icon-button";
 import { cn } from "@/lib/utils";
 
 const MAINTENANCE_START = Date.parse("2026-12-08T17:00:00Z"); // 北京时间 2026-12-09 01:00
+const PRE_NOTICE_START = MAINTENANCE_START - 2 * 60 * 60 * 1000; // 提前 2 小时（北京时间 2026-12-08 23:00）
 const MAINTENANCE_END = Date.parse("2026-12-08T23:00:00Z"); // 北京时间 2026-12-09 07:00
 const NOTICE_URL = "https://status.novelai.net/pages/maintenance/654839612cedb404d4d5f578/6b1331de21e01b03cf7902e2";
 const STATUS_URL = "https://status.novelai.net/";
@@ -25,7 +26,7 @@ type NoticeSnapshot = {
 const SERVER_SNAPSHOT: NoticeSnapshot | null = null;
 
 function computePhase(ts: number): Phase {
-  if (ts >= MAINTENANCE_END) return "ended";
+  if (ts < PRE_NOTICE_START || ts >= MAINTENANCE_END) return "ended";
   if (ts >= MAINTENANCE_START) return "active";
   return "upcoming";
 }
