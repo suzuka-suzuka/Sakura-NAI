@@ -254,7 +254,7 @@ test("precise reference pricing follows active images for each output, including
     assert.equal(cost.references, model === Model.V4 ? 0 : model === Model.V4_5 ? 10 : 20);
     assert.equal(cost.total, estimateCost({ ...s, directorReference: [] }, opus).total + cost.references);
     const imageSource = { mode: "infill" as const, width: 832, height: 1216, dataUrl: "", strength: 1, inpaintStrength: 1, noise: 0 };
-    assert.equal(estimateCost({ ...s, imageSource }, opus).references, 0);
+    assert.equal(estimateCost({ ...s, imageSource }, opus).references, model === Model.V4_5 || model === V5_CURATED ? 10 : 0);
   }
 });
 test("legacy character-tab preference migrates to the combined prompt panel", t => {

@@ -12,6 +12,7 @@ import { IconButton } from "@/components/ui/icon-button";
 import { Slider } from "@/components/ui/slider";
 import { Select } from "@/components/ui/select";
 import { isV4Model, isV5Model } from "@/lib/nai/models";
+import { effectiveInpaintingSettings } from "@/lib/nai/image-input";
 import { prefersSameOutfit } from "@/lib/nai/precise-reference";
 import { Model } from "@/lib/nai/protocol";
 import { isVibeFile, VIBE_FILE_ACCEPT, vibeEncoding, MAX_VIBES } from "@/lib/nai/vibes";
@@ -33,7 +34,7 @@ export function ReferenceUploader({
   const remove = useStore((s) => s.removeReference);
   const inputRef = useRef<HTMLInputElement>(null);
   const [reading, setReading] = useState(false);
-  const model = useStore(s => s.settings.model), patch = useStore(s => s.patchSettings);
+  const model = useStore(s => effectiveInpaintingSettings(s.settings).model), patch = useStore(s => s.patchSettings);
   const normalizeReferenceStrength = useStore(s => s.settings.normalizeReferenceStrength);
   const blocked = useStore(s => s.isGenerating || s.isPreparing || s.isDirectorProcessing || !!s.pendingPayment);
   const hasCharacterReferences = useStore(s => s.settings.directorReference.length > 0);
@@ -60,7 +61,8 @@ export function ReferenceUploader({
         if (vibe && latest.settings.imageSource?.mode === "infill") throw new Error("Vibe Transfer is unavailable during inpainting. Switch to text-to-image or Image2Image first.");
         if (vibe && isV5Model(useStore.getState().settings.model)) patch({ model: Model.V4_5 });
         if (vibe) patch({ directorReference: [] });
-        add(field, !vibe && isV5Model(latest.settings.model) ? { ...ref, strength: 1 } : ref);
+        const effectiveModel = effectiveInpaintingSettings(latest.settings).model;
+        add(field, !vibe && isV5Model(effectiveModel) ? { ...ref, strength: 1 } : ref);
       } catch (e) {
         toast.error(translateUI(e instanceof Error ? e.message : "Couldn't read {0}", file.name));
       }

@@ -288,6 +288,33 @@ test("image strength is applied after rounded step cost, and inpainting never ch
   assert.equal(estimateCost(s,null,8).total,10);
   assert.equal(new NaiClient({host:"https://example.invalid",token:"test",maxRetries:0,baseDelay:0}).uncachedVibes(s),0);
 });
+test("V4.5 and V5 Curated inpainting price active precise references like text-to-image, while V5 Full/Medium ignore them", () => {
+  const standard = { tier: 1, active: true, anlas: 1000, usage: null };
+  const opus = { tier: 3, active: true, anlas: 1000, usage: { percent: 50, isNegative: false }, relayStaminaImages: 10 };
+  const ref = { base64: "ref", preview: "", strength: 1, informationExtracted: 1 };
+  const outfit = { ...ref, referenceType: "costume" as const };
+  const infill = { ...source, mode: "infill" as const, mask: "data:image/png;base64,bWFzaw==", inpaintStrength: 1 };
+
+  for (const model of [Model.V4_5, Model.V4_5_CUR, V5_CURATED] as const) {
+    const base: GenerationSettings = { ...DEFAULT_SETTINGS, model, width: 832, height: 1216, steps: 23, nSamples: 1, imageSource: infill };
+    const price = (patch: Partial<GenerationSettings> = {}) =>
+      [standard, opus].map(account => estimateCost({ ...base, ...patch }, account).total);
+    assert.deepEqual(price(), [17, 0]);
+    assert.deepEqual(price({ directorReference: [ref] }), [22, 5]);
+    assert.deepEqual(price({ directorReference: [ref, outfit] }), [22, 5]);
+    assert.deepEqual(price({ nSamples: 2, directorReference: [ref, ref] }), [54, 37]);
+    assert.deepEqual(price({ nSamples: 2, directorReference: [ref, ref], imageSource: { ...infill, inpaintStrength: 0.5 } }), [38, 29]);
+  }
+  const exhaustedOpus = { ...opus, usage: { percent: 0, isNegative: true }, relayStaminaImages: 0 };
+  const v5Curated = estimateCost({ ...DEFAULT_SETTINGS, model: V5_CURATED, steps: 23, imageSource: infill, directorReference: [ref] }, exhaustedOpus);
+  assert.equal(v5Curated.total, 5); assert.equal(v5Curated.usesAllowance, false);
+
+  for (const model of [V5_FULL, V5_FULL_MEDIUM] as const) {
+    const plain = { ...DEFAULT_SETTINGS, model, steps: 23, imageSource: infill };
+    assert.equal(estimateCost({ ...plain, directorReference: [ref, ref] }, standard).total, estimateCost(plain, standard).total);
+    assert.equal(estimateCost({ ...plain, directorReference: [ref, ref] }, opus).total, estimateCost(plain, opus).total);
+  }
+});
 test("Furry mode adds exactly one dataset prefix, leaving the saved prompt untouched", () => {
   const s={...DEFAULT_SETTINGS,promptMode:"furry" as const,prompt:"fox"};
   assert.match(buildPayload(s,1).input,/^fur dataset, fox/); assert.equal(s.prompt,"fox");

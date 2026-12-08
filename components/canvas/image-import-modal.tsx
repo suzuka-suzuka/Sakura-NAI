@@ -8,6 +8,7 @@ import { applyImageImport, pickOriginalRecipeFile, DEFAULT_RECIPE_IMPORT, type I
 import type { ImportedRecipe } from "@/lib/nai/import-recipe";
 import { recipeReproductionMessage } from "@/lib/nai/import-recipe";
 import { modelLabel } from "@/lib/nai/models";
+import { supportsPreciseReferenceSettings } from "@/lib/nai/precise-reference";
 import { compatibleVibeModel } from "@/lib/nai/vibes";
 import { Modal } from "@/components/ui/modal";
 import { Button } from "@/components/ui/button";
@@ -25,11 +26,12 @@ export function ImageImportModal() {
 
 function ImportContent({ image, busy, close }: { image: ImageImportCandidate; busy: boolean; close: () => void }) {
   const [options, setOptions] = useState({ ...DEFAULT_RECIPE_IMPORT });
-  const inpainting = useStore(s => s.settings.imageSource?.mode === "infill");
+  const settings = useStore(s => s.settings);
+  const disablePrecise = settings.imageSource?.mode === "infill" && !supportsPreciseReferenceSettings(settings);
   const choices: { purpose: ImageImportPurpose; title: string; icon: typeof Palette; disabled?: boolean }[] = [
     { purpose: "img2img", title: t("Use as Image2Image base"), icon: ImagePlus },
     { purpose: "vibe", title: t("Use for Vibe Transfer"), icon: Palette },
-    { purpose: "directorReference", title: t("Use as precise reference"), icon: UserRound, disabled: inpainting },
+    { purpose: "directorReference", title: t("Use as precise reference"), icon: UserRound, disabled: disablePrecise },
   ];
 
   return <>

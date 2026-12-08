@@ -10,7 +10,7 @@ import { importNovelAIRecipe } from "../lib/nai/import-recipe";
 import { prepareImageImport, applyImageImport } from "../lib/recipe-import";
 import { pickImageFile, isImageFile } from "../lib/image-picker";
 import { useStore } from "../lib/store";
-import { base64ToBytes } from "../lib/nai/protocol";
+import { base64ToBytes, Model } from "../lib/nai/protocol";
 
 const utf = (value: string) => new TextEncoder().encode(value);
 const concat = (...parts: Uint8Array[]) => new Uint8Array(Buffer.concat(parts));
@@ -127,6 +127,27 @@ test("dropping a precise reference keeps the selected V5 model", async t => {
   assert.equal(s.model, "nai-diffusion-5-curated");
   assert.equal(s.directorReference[0].strength, 1);
   assert.equal(s.directorReference[0].name, file.name);
+});
+
+test("dropping a precise reference during inpainting works for V4.5 / V5 Curated and blocks V5 Full", async t => {
+  browser(t);
+  const file = new File([png()], "ref.png", { type: "image/png" });
+  const infill = { dataUrl: "data:image/png;base64,AA==", mask: "data:image/png;base64,AA==", width: 64, height: 64, mode: "infill" as const, strength: 0.7, noise: 0, inpaintStrength: 1 };
+  useStore.setState({ showConnect: false });
+  useStore.getState().patchSettings({ model: "nai-diffusion-5-full", imageSource: infill });
+  assert.equal(await prepareImageImport(file), true);
+  assert.equal(applyImageImport("directorReference"), false);
+  assert.equal(useStore.getState().settings.directorReference.length, 0);
+
+  for (const model of [Model.V4_5, "nai-diffusion-5-curated"] as const) {
+    useStore.getState().patchSettings({ model, directorReference: [], imageSource: infill });
+    assert.equal(await prepareImageImport(file), true);
+    assert.equal(applyImageImport("directorReference"), true);
+    const s = useStore.getState().settings;
+    assert.equal(s.model, model);
+    assert.equal(s.directorReference.length, 1);
+    assert.equal(s.directorReference[0].strength, 0.6);
+  }
 });
 
 test("WebP/JPEG/PNG EXIF restores parameters across TIFF byte orders, prefixes and Chinese encodings", async t => {

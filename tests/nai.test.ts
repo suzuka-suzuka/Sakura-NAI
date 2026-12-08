@@ -262,6 +262,70 @@ test("precise reference modes survive storage and reach the request in image ord
   assert.equal(v5Refs[5].strength, 3.5);
 });
 
+test("inpainting sends V4.5 precise references for V4.5 and V5 Curated only, omitting costume refs and V5 Full/Medium", async (t) => {
+  const globals = globalThis as unknown as Record<string, unknown>;
+  const previous = { document: globals.document, createImageBitmap: globals.createImageBitmap, Image: globals.Image };
+  const pixels = new Uint8ClampedArray(64 * 64 * 4).fill(255);
+  globals.Image = class {
+    src = "";
+    naturalWidth = 64;
+    naturalHeight = 64;
+    async decode() {}
+  };
+  globals.document = {
+    createElement: () => ({
+      width: 0, height: 0,
+      getContext: () => ({
+        drawImage() {},
+        fillRect() {},
+        getImageData: () => ({ data: new Uint8ClampedArray(pixels) }),
+        createImageData: (w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+        putImageData() {},
+      }),
+      toDataURL: () => new Image(png).toDataURL(),
+    }),
+  };
+  globals.createImageBitmap = async () => ({ width: 832, height: 1216, close() {} });
+  t.after(() => { for (const [k, v] of Object.entries(previous)) { if (v === undefined) delete globals[k]; else globals[k] = v; } });
+
+  const sent: { model: string; action: string; parameters: Record<string, unknown> }[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    sent.push(JSON.parse(String(init.body)));
+    return streamed(frame(final()));
+  });
+
+  const dataUrl = new Image(png).toDataURL();
+  const base64 = btoa(String.fromCharCode(...png));
+  const infill = { dataUrl, mask: dataUrl, width: 64, height: 64, mode: "infill" as const, strength: 0.7, noise: 0, inpaintStrength: 1 };
+  const refs = [
+    { base64, preview: "", referenceType: "costume" as const, strength: 4, informationExtracted: 1 },
+    { base64, preview: "", referenceType: "character" as const, preferSameOutfit: true, strength: 2.5, fidelity: 0.25, informationExtracted: 1 },
+  ];
+
+  for (const [model, expectedModel] of [
+    [Model.V4_5, "nai-diffusion-4-5-full-inpainting"],
+    [Model.V4_5_CUR, "nai-diffusion-4-5-curated-inpainting"],
+    [V5_CURATED, "nai-diffusion-4-5-curated-inpainting"],
+  ] as const) {
+    await collect((await new NaiClient(conn).generate(settings({ model, width: 64, height: 64, imageSource: infill, directorReference: refs, vibe: refs }))).events);
+    const body = sent.at(-1)!;
+    assert.equal(body.model, expectedModel);
+    assert.equal(body.action, "infill");
+    assert.equal((body.parameters.director_reference_images as string[]).length, 1);
+    assert.deepEqual(body.parameters.director_reference_descriptions, [{ caption: { base_caption: "character", char_captions: [] }, legacy_uc: false }]);
+    assert.deepEqual(body.parameters.director_reference_strength_values, [1]);
+    assert.deepEqual(body.parameters.director_reference_secondary_strength_values, [0.75]);
+    assert.equal(body.parameters.reference_image_multiple, undefined);
+  }
+
+  for (const model of [V5_FULL, V5_FULL_MEDIUM] as const) {
+    await collect((await new NaiClient(conn).generate(settings({ model, width: 64, height: 64, imageSource: infill, directorReference: refs }))).events);
+    const body = sent.at(-1)!;
+    assert.equal(body.parameters.director_reference_images, undefined);
+    assert.equal(body.parameters.reference_image_multiple, undefined);
+  }
+});
+
 test("V5 reference preprocessing preserves bucket-sized originals and center crops other aspect ratios", async t => {
   let size = { width: 832, height: 1216 };
   t.mock.method(globalThis, "fetch", () => { throw new Error("Unexpected request"); });

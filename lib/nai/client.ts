@@ -5,7 +5,7 @@ import { NaiTransport } from "./transport";
 import { throwIfAborted } from "./abort";
 import { queryAccount } from "./account";
 import { buildPayload } from "./payload";
-import { prepareInpainting } from "./image-input";
+import { effectiveInpaintingSettings, prepareInpainting } from "./image-input";
 import { prepareFocusedInpainting } from "./focused-inpainting";
 import { generationPngMetadata } from "./png-metadata";
 import { DEFAULT_SETTINGS, type GenerationSettings, type ReferenceImage, type VibeEncoding } from "./types";
@@ -239,7 +239,8 @@ export class NaiClient {
   }
 
   private async addReferences(s: GenerationSettings, p: Record<string, unknown>, signal?: AbortSignal) {
-    if (s.imageSource?.mode === "infill") return;
+    s = effectiveInpaintingSettings(s);
+    const infill = s.imageSource?.mode === "infill";
     const v5 = isV5Model(s.model);
     const refs = activePreciseReferences(s);
     if (refs.length) {
@@ -249,7 +250,7 @@ export class NaiClient {
       // Official API stores the inverse of the UI fidelity slider.
       p.director_reference_secondary_strength_values = refs.map(r => v5 ? 0 : 1 - (r.fidelity ?? 1));
       p.director_reference_information_extracted = refs.map(() => 1);
-    } else if (!v5 && s.vibe.length) {
+    } else if (!infill && !v5 && s.vibe.length) {
       if (s.vibe.length > MAX_VIBES) throw new Error("Use between 1 and 16 Vibe references.");
       // Validate all references before an encoding request can consume Anlas.
       if (s.vibe.some(ref => !vibeEncoding(ref, s.model) && !ref.base64)) throw new Error("This Vibe has no encoding for the selected model. Switch to a compatible model or upload its original image.");

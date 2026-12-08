@@ -3,7 +3,8 @@
 import { translateUI, useLocale } from "@/lib/i18n";
 import { isMediumModel } from "@/lib/nai/models";
 import { useStore } from "@/lib/store";
-import { NOISE_OPTIONS, isV5Model, isV4Model, supportsPreciseReference } from "@/lib/nai/models";
+import { NOISE_OPTIONS, isV5Model, isV4Model } from "@/lib/nai/models";
+import { supportsPreciseReferenceSettings } from "@/lib/nai/precise-reference";
 import { Field, Section } from "./field";
 import { Select } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
@@ -74,13 +75,13 @@ export function AdvancedTab() {
         <ReferenceUploader field="vibe" emptyLabel={translateUI("Transfer the vibe of reference images.")} />
       </Section>}
 
-      {supportsPreciseReference(s.model) && s.imageSource?.mode !== "infill" && <Section
+      {supportsPreciseReferenceSettings(s) && <Section
         title={translateUI("Precise reference")}
         description={translateUI("{0} reference{1}", s.directorReference.length, s.directorReference.length === 1 ? "" : "s")}
         collapsible
         defaultOpen={s.directorReference.length > 0}
       >
-        {!v5 && s.vibe.length > 0 && <p className="mb-2 text-xs text-muted">{translateUI("Precise reference takes priority over Vibe Transfer.")}</p>}
+        {!v5 && s.imageSource?.mode !== "infill" && s.vibe.length > 0 && <p className="mb-2 text-xs text-muted">{translateUI("Precise reference takes priority over Vibe Transfer.")}</p>}
         <ReferenceUploader field="directorReference" />
       </Section>}
     </>

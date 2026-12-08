@@ -4,7 +4,9 @@ import { translateUI } from "@/lib/i18n";
 import { toast } from "sonner";
 import { useStore } from "./store";
 import { Model } from "./nai/protocol";
-import { generationSize, maxCharacters, supportsPreciseReference, isV5Model } from "./nai/models";
+import { generationSize, maxCharacters, isV5Model } from "./nai/models";
+import { effectiveInpaintingSettings } from "./nai/image-input";
+import { supportsPreciseReferenceSettings } from "./nai/precise-reference";
 import { recipeReproductionMessage, type ImportedRecipe } from "./nai/import-recipe";
 import { type GenerationSettings } from "./nai/types";
 import { isImageFile, pickImageFile } from "./image-picker";
@@ -161,14 +163,16 @@ export function applyImageImport(purpose: ImageImportPurpose, options = DEFAULT_
     useStore.setState({ selectedImage: imported, selectedBatch: [imported], lastError: null });
     toast.success(translateUI("Imported {0} as a base image. Your prompt and settings were kept.", image.filename), { id: DROP_TOAST_ID });
   } else {
-    if (purpose === "directorReference" && store.settings.imageSource?.mode === "infill") return false;
+    const canUsePrecise = supportsPreciseReferenceSettings(store.settings);
+    if (purpose === "directorReference" && store.settings.imageSource?.mode === "infill" && !canUsePrecise) return false;
     if (store.settings[purpose].length >= MAX_VIBES) {
       toast.error(translateUI("You can add up to {0} reference images.", MAX_VIBES));
       return false;
     }
-    const model = purpose === "directorReference" && supportsPreciseReference(store.settings.model) ? store.settings.model : Model.V4_5;
+    const model = purpose === "directorReference" && canUsePrecise ? store.settings.model : Model.V4_5;
+    const effectiveModel = effectiveInpaintingSettings({ ...store.settings, model }).model;
     store.patchSettings({ model, [purpose]: [...store.settings[purpose], {
-      base64: image.base64, preview: image.preview, name: image.filename, strength: isV5Model(model) ? 1 : 0.6, informationExtracted: 1,
+      base64: image.base64, preview: image.preview, name: image.filename, strength: isV5Model(effectiveModel) ? 1 : 0.6, informationExtracted: 1,
     }] });
     toast.success(translateUI(purpose === "vibe"
       ? "Added {0} for Vibe Transfer. Model switched to V4.5 Full."

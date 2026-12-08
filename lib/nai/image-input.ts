@@ -19,7 +19,7 @@ const INPAINTING_MODELS: Record<GenerationModel, string> = {
 };
 
 /** NovelAI uses V4.5 Curated for V5 Curated inpainting. */
-export function effectiveInpaintingSettings(s: GenerationSettings): GenerationSettings {
+export function effectiveInpaintingSettings<T extends Pick<GenerationSettings, "model" | "imageSource">>(s: T): T {
   return s.model === V5_CURATED && s.imageSource?.mode === "infill" ? { ...s, model: Model.V4_5_CUR } : s;
 }
 
