@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { recipeFromNovelAIMetadata } from "../lib/nai/import-recipe";
 import { buildPayload } from "../lib/nai/payload";
 import { Model } from "../lib/nai/protocol";
+import { V5_FULL, V5_CURATED, V5_FULL_MEDIUM } from "../lib/nai/models";
 import { vibeEncoding } from "../lib/nai/vibes";
 
 function recipe(source: string, extra = {}) {
@@ -39,6 +40,16 @@ test("official hash aliases distinguish Full, Curated and early V4.5 labels", ()
 
 test("explicit API model takes precedence and unknown sources retain family fallback", () => {
   assert.equal(recipe("NovelAI Diffusion V4 7ABFFA2A", { model: Model.V4 }).settings.model, Model.V4);
+  assert.equal(recipe("NovelAI Diffusion V4 7ABFFA2A", { model: "unknown" }).settings.model, Model.V4_CUR);
   assert.equal(recipe("NovelAI Diffusion V4 DEADBEEF").settings.model, Model.V4);
   assert.equal(recipe("NovelAI Diffusion V4 Curated").settings.model, Model.V4_CUR);
+});
+
+test("official V5 source hashes distinguish Curated, Full and Medium", () => {
+  for (const [hash, model] of Object.entries({
+    DB276663: V5_CURATED, "657484A5": V5_FULL, "0ADF9AB7": V5_FULL,
+    "93F4BD30": V5_FULL_MEDIUM, "70AB5786": V5_FULL_MEDIUM,
+  })) {
+    assert.equal(recipe(`NovelAI Diffusion V5 ${hash}`).settings.model, model);
+  }
 });

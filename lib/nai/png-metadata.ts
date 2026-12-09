@@ -88,7 +88,9 @@ const parameterKeys = [
 export async function generationPngMetadata(output: Uint8Array, payload: GenerationPayload, sampleIndex: number, upstream = output, focused = false) {
   const size = pngSize(output);
   if (!size) return output; // Non-PNG previews/tools are outside this writer's scope.
-  const previous = commentObject(await readEntries(upstream));
+  const upstreamEntries = await readEntries(upstream);
+  const previous = commentObject(upstreamEntries);
+  const source = upstreamEntries.find(entry => entry.keyword === "Source" && entry.text.trim());
   const parameters: Record<string, unknown> = {};
   for (const name of parameterKeys) if (payload.parameters[name] !== undefined) parameters[name] = payload.parameters[name];
   const upstreamSeed = previous.seed;
@@ -106,7 +108,7 @@ export async function generationPngMetadata(output: Uint8Array, payload: Generat
   const embedded = references.length ? await exportVibes(references, payload.model as GenerationModel) : null;
   return writePngMetadata(output, [
     { keyword: "Software", text: "Sakura NAI (NovelAI compatible)" },
-    { keyword: "Source", text: payload.model },
+    { keyword: "Source", text: source?.text ?? payload.model },
     { keyword: "Description", text: payload.input },
     { keyword: "Comment", text: JSON.stringify(comment) },
     ...(embedded ? [{ keyword: "naidata", text: bytesToBase64(utf8.encode(embedded.text)) }] : []),

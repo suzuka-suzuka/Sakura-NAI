@@ -63,6 +63,25 @@ test("a metadata-free imported PNG retains its exact original bytes without canv
   for (const bytes of [png(), recipePng()]) assert.deepEqual(base64ToBytes((await parseImage(blob(bytes))).base64), bytes);
 });
 
+test("downloaded PNGs retain the upstream model hash and round-trip older API model IDs", async () => {
+  for (const [model, hash] of [[Model.V4, "37442FCA"], [Model.V4_CUR, "7ABFFA2A"]] as const) {
+    const payload = buildPayload(settings({ model }), 123);
+    const source = `NovelAI Diffusion V4 ${hash}`;
+    const upstream = writePngMetadata(png(), [{ keyword: "Source", text: source }]);
+    // Ordinary downloads keep upstream pixels. Canvas composition produces new PNG bytes.
+    for (const [output, response, expectedSource] of [
+      [upstream, upstream, source], [png(), upstream, source], [png(), png(), model],
+    ] as const) {
+      const bytes = await generationPngMetadata(output, payload, 0, response);
+      const { entries } = await extractImageMetadata(bytes);
+      assert.deepEqual(entries.filter(e => e.keyword === "Source"), [{ keyword: "Source", text: expectedSource }]);
+      assert.equal((await comment(bytes)).model, model);
+      assert.equal((await importNovelAIRecipe(blob(bytes))).settings.model, model);
+      assert.deepEqual(chunks(bytes).filter(c => c.type === "IDAT"), chunks(output).filter(c => c.type === "IDAT"));
+    }
+  }
+});
+
 test("metadata-free sources acquire the new effective img2img/infill recipe without embedded inputs", async () => {
   for (const mode of ["img2img", "infill"] as const) {
     const s = settings({ model: Model.V4_5, seed: 4294967295, qualityToggle: true, ucPreset: 0, negativePrompt: "bad seams",
