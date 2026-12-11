@@ -201,11 +201,16 @@ test("client saves current infill/focused request metadata after canvas composit
     const request = JSON.parse(String(init?.body));
     assert.equal(request.action, "infill");
     const size = request.parameters;
+    if (calls === 2) {
+      assert.deepEqual([size.width, size.height], [1408, 704]);
+      assert.deepEqual(size.v4_prompt.caption.char_captions[0].centers, [{ x: 0.25, y: 0.5 }]);
+    }
     return Response.json({ images: [{ index: 0, image: url(png(size.width, size.height)).split(",")[1] }] });
   });
   const client = new NaiClient({ host: "https://example.invalid", token: "fake-token", maxRetries: 0, baseDelay: 0 });
   for (const focused of [false, true]) {
     const s = settings({ model: Model.V4_5, width: focused ? 128 : 64, height: focused ? 128 : 64, seed: 11, steps: 31,
+      characters: [{ prompt: "cat", uc: "", center: { x: 0.25, y: 0.5 }, enabled: true }],
       imageSource: { dataUrl: url(recipePng()), width: 128, height: 64, mask: url(png(128,64)), mode: "infill", strength: 0.7, noise: 0, inpaintStrength: 0.8, focused } });
     const handle = await client.generate(s, false);
     const events = []; for await (const event of handle.events) events.push(event);
@@ -214,7 +219,7 @@ test("client saves current infill/focused request metadata after canvas composit
     assert.equal(meta.steps, 31); assert.equal(meta.seed, 11); assert.match(meta.prompt, /修复拼接处/);
     assert.equal(meta.inpaintImg2ImgStrength, 0.8); assert.equal(meta.action, "infill");
     assert.deepEqual([meta.width, meta.height], focused ? [128, 64] : [64, 64]);
-    assert.equal(meta.request_width, s.width); assert.equal(meta.request_height, s.height);
+    assert.deepEqual([meta.request_width, meta.request_height], focused ? [1408, 704] : [64, 64]);
     assert.equal(meta.focused, focused ? true : undefined); assert.deepEqual(r.reproductionWarnings, ["infill"]);
   }
   assert.equal(calls, 2);

@@ -1,6 +1,7 @@
 import { Model, base64ToBytes } from "./protocol";
-import { isV4Model, type GenerationModel } from "./models";
-import type { ReferenceImage, VibeEncoding } from "./types";
+import { isV4Model, isV5Model, type GenerationModel } from "./models";
+import { activePreciseReferences } from "./precise-reference";
+import type { GenerationSettings, ReferenceImage, VibeEncoding } from "./types";
 
 export const MAX_VIBES = 16;
 export const VIBE_FILE_ACCEPT = ".naiv4vibe,.naiv4vibebundle";
@@ -44,6 +45,11 @@ export function vibeEncoding(ref: ReferenceImage, model: GenerationModel): VibeE
   if (exact || ref.base64) return exact;
   return variants?.find(value => value.model === ref.sourceModel) ?? variants?.[0];
 }
+export function activeVibes(s: GenerationSettings) {
+  if (s.imageSource?.mode === "infill" || isV5Model(s.model) || activePreciseReferences(s).length) return [];
+  return isV4Model(s.model) ? s.vibe : s.vibe.filter(ref => ref.base64);
+}
+
 export function rememberEncoding(ref: ReferenceImage, encoding: VibeEncoding): ReferenceImage {
   return { ...ref, encodings: [...(ref.encodings ?? []).filter(value => value.model !== encoding.model || Math.abs(value.informationExtracted - encoding.informationExtracted) >= 0.000001), encoding] };
 }

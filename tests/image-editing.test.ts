@@ -8,7 +8,8 @@ import { floodFill, opaqueMask } from "../lib/canvas-tools";
 import { saveSettings, NaiClient } from "../lib/nai/client";
 import { generationSize, V5_CURATED, V5_FULL, V5_FULL_MEDIUM } from "../lib/nai/models";
 import { quantizePalette } from "../lib/pixel-snap";
-import { imageToolSettings, activeGenerationSettings, enhanceFactors, enhancePrompt, imageToolOutputSize, ENHANCE_LEVELS, type Enhancement } from "../lib/nai/image-tools";
+import { imageToolSettings, activeGenerationSettings, enhanceFactors, enhancePrompt, imageToolOutputSize, imageToolBillingSize, ENHANCE_LEVELS, type Enhancement } from "../lib/nai/image-tools";
+import { focusedRequestSize, charactersInFocusedRegion } from "../lib/nai/focused-inpainting";
 import { resizeFrame, frameMask, zoomAt, focusedCrop } from "../lib/editor-geometry";
 import { recipeFromNovelAIMetadata } from "../lib/nai/import-recipe";
 import { prepareImageInput } from "../lib/nai/image-input";
@@ -49,7 +50,8 @@ test("enhancement follows the current sidebar recipe and keeps its own source, s
   assert.equal(s.sampler, current.sampler); assert.deepEqual(s.characters, current.characters); assert.deepEqual(s.directorReference, current.directorReference);
   assert.equal(p.action, "img2img"); assert.equal(p.parameters.mask, undefined); assert.equal(p.parameters.image, "c291cmNl");
   assert.equal(p.parameters.strength, 0.2); assert.equal(p.parameters.noise, 0); assert.equal(s.nSamples, 1); assert.equal(s.seed, -1);
-  assert.deepEqual([s.width, s.height], [1280, 1856]);
+  // The website computes 1248 × 1824 and rounds it to multiples of 64 before sending.
+  assert.deepEqual([p.parameters.width, p.parameters.height], [1280, 1856]);
   assert.equal(current.prompt, "edited prompt"); assert.equal(selected.settings.prompt, "old prompt");
   assert.equal(activeGenerationSettings(current, null), current);
 });
@@ -65,9 +67,11 @@ test("official magnitude values, ordinary enhancement and Max use their actual b
   const s = imageToolSettings(selected, "enhance", { factor: "max", strength: 0.2 });
   assert.deepEqual([s.width,s.height],[832,1216]);
   assert.deepEqual(imageToolOutputSize(s), { width: 1467, height: 2144 });
+  assert.deepEqual(imageToolBillingSize(s), { width: 1440, height: 2144 });
   assert.equal(buildPayload(s,42).parameters.upscaled_enhance, true);
   assert.equal(s.prompt, DEFAULT_SETTINGS.prompt);
-  assert.equal(estimateCost({...s,steps:23},opus).total,16);
+  // The website bills Max on 1440 × 2144 (2× on a 16 px grid, fitted to 3 MP on a 32 px grid), not 1467 × 2144.
+  assert.equal(estimateCost({...s,steps:23},opus).total,15);
   assert.equal(estimateCost({...s,steps:50,imageSource:{...s.imageSource!,strength:0.99}},opus).valid,false);
   const normal = imageToolSettings(selected,"enhance",{factor:1});
   assert.equal(buildPayload(normal,42).parameters.upscaled_enhance,undefined);
@@ -76,13 +80,13 @@ test("official magnitude values, ordinary enhancement and Max use their actual b
 });
 test("Max tracks the active model and unavailable scale selections fall back before pricing or submission", () => {
   const selected = { dataUrl: source.dataUrl, settings: DEFAULT_SETTINGS };
-  assert.deepEqual(enhanceFactors(selected,DEFAULT_SETTINGS.model),[1,1.5,"max"]);
-  assert.deepEqual(enhanceFactors(selected,Model.V4_5),[1,1.5]);
+  assert.deepEqual(enhanceFactors(selected,DEFAULT_SETTINGS.model),["max",1.5,1]);
+  assert.deepEqual(enhanceFactors(selected,Model.V4_5),[1.5,1]);
   const e: Enhancement = { source:selected,factor:"max",magnitude:3,...ENHANCE_LEVELS[2],advanced:false };
   const legacy = activeGenerationSettings({...DEFAULT_SETTINGS,model:Model.V4_5},e);
   assert.equal(legacy.imageSource?.upscaledEnhance,undefined); assert.deepEqual([legacy.width,legacy.height],[1280,1856]);
   assert.deepEqual(enhanceFactors({...selected,settings:{...DEFAULT_SETTINGS,width:1600,height:1600}},DEFAULT_SETTINGS.model),[1]);
-  assert.deepEqual(enhanceFactors({...selected,settings:{...DEFAULT_SETTINGS,width:768,height:1024}},DEFAULT_SETTINGS.model),[1,1.5,2,"max"]);
+  assert.deepEqual(enhanceFactors({...selected,settings:{...DEFAULT_SETTINGS,width:768,height:1024}},DEFAULT_SETTINGS.model),["max",2,1.5,1]);
 });
 test("enhancement tags stay outside manual rendered text and are not duplicated", () => {
   assert.equal(enhancePrompt("cat, text: Hello"),"cat, -2::upscaled, blurry::,, text: Hello");
@@ -93,18 +97,54 @@ test("image toolbar prices and submitted variations use the selected image and t
   const selected = { dataUrl: source.dataUrl, settings: { ...DEFAULT_SETTINGS, prompt: "selected prompt", seed: 19 } };
   const variants = imageToolSettings(selected, "variations", { factor: 2, strength: 0.51, noise: 0.2 });
   const account = { tier: 3, active: true, anlas: 1000, usage: { percent: 50, isNegative: false } };
-  assert.equal(estimateCost(variants, account).total, 48);
+  assert.equal(estimateCost(variants, account).total, 32);
   assert.equal(upscaleCost(selected.settings.width, selected.settings.height), 1);
   const payload = buildPayload(variants, 23);
   assert.equal(payload.action, "img2img");
-  assert.equal(payload.parameters.n_samples, 4);
+  assert.equal(payload.parameters.n_samples, 3);
   assert.equal(payload.parameters.strength, 0.51);
   assert.equal(payload.parameters.noise, 0.2);
   assert.equal(payload.parameters.width, selected.settings.width);
   assert.equal(payload.parameters.height, selected.settings.height);
   assert.equal(selected.settings.seed, 19);
-  assert.equal(estimateCost(imageToolSettings(selected, "variations", { strength: 0.8 }), account).total, 72);
+  const defaults = imageToolSettings(selected, "variations");
+  assert.deepEqual([defaults.imageSource?.strength, defaults.imageSource?.noise], [0.8, 0.1]);
+  assert.equal(estimateCost(defaults, account).total, 48);
 });
+test("variations replace saved references with the current panel and apply model capabilities", () => {
+  const old = { base64: "saved", preview: "", strength: 0.6, informationExtracted: 1 };
+  const vibe = { ...old, base64: "current" };
+  const director = { ...old, base64: "director", referenceType: "character" as const };
+  const sourceSettings = { ...DEFAULT_SETTINGS, prompt: "original prompt", steps: 23, directorReference: [old], vibe: [old] };
+  const v4 = { dataUrl: source.dataUrl, settings: { ...sourceSettings, model: Model.V4_5 } };
+  const panel = { ...DEFAULT_SETTINGS, prompt: "current draft", vibe: Array(6).fill(vibe), normalizeReferenceStrength: true };
+  const vibesOnly = imageToolSettings(v4, "variations", { settings: panel });
+  assert.equal(vibesOnly.prompt, sourceSettings.prompt);
+  assert.deepEqual(vibesOnly.vibe, panel.vibe);
+  assert.deepEqual(vibesOnly.directorReference, []);
+  assert.equal(vibesOnly.normalizeReferenceStrength, true);
+  const vibeCost = estimateCost(vibesOnly, null, 1);
+  assert.deepEqual([vibeCost.references, vibeCost.encoding], [12, 2]);
+  const panelWithDirector = { ...panel, directorReference: [director] };
+  const precise = imageToolSettings(v4, "variations", { settings: panelWithDirector });
+  assert.deepEqual(precise.directorReference, [director]);
+  assert.deepEqual(precise.vibe, []);
+  assert.equal(estimateCost(precise, null).references, 15);
+
+  const medium = { ...v4, settings: { ...sourceSettings, model: V5_FULL_MEDIUM as typeof V5_FULL_MEDIUM } };
+  const mediumVariations = imageToolSettings(medium, "variations", { settings: panel });
+  assert.equal(buildPayload(mediumVariations, 1).parameters.steps, 14);
+  assert.deepEqual(mediumVariations.vibe, []);
+  const highVariations = imageToolSettings(medium, "variations", { settings: panelWithDirector });
+  const body = buildPayload(highVariations, 1);
+  assert.equal(body.model, V5_FULL);
+  assert.equal(body.parameters.steps, 23);
+  assert.equal(estimateCost(highVariations, null).references, 15);
+  const v3 = imageToolSettings({ ...v4, settings: { ...v4.settings, model: Model.V3 } }, "variations", { settings: panelWithDirector });
+  assert.deepEqual(v3.directorReference, []);
+  assert.deepEqual(v3.vibe, panel.vibe);
+});
+
 test("processed images fit the generation grid and dedicated upscale has four price buckets", () => {
   for(const [w,h] of [[416,608],[4096,4096],[3328,4864],[100,4000]]){
     const s=generationSize(w,h);assert.ok(isGenerationSize(s.width,s.height));
@@ -218,7 +258,7 @@ test("long outpaint canvases survive resizing, reopening, request building and r
   // The separate Enhance tool retains its existing edge limit and available factors.
   const enhanced={dataUrl:"test",settings:{...DEFAULT_SETTINGS,width:4096,height:768}};
   assert.ok(enhanceFactors(enhanced,Model.V4_5).includes(1));
-  assert.deepEqual(imageToolSettings(enhanced,"enhance",{factor:1}).width,2048);
+  assert.deepEqual(imageToolSettings(enhanced,"enhance",{factor:1}).width,4096);
   for (const [width,height] of [[4160,768],[768,4160],[4097,64],[0,1024],[NaN,64],[Infinity,64]]) {
     assert.equal(isGenerationSize(width,height),false);
     for (const model of [Model.V4_5,DEFAULT_SETTINGS.model])
@@ -261,18 +301,29 @@ test("dedicated upscale prices small sources at one Anlas", () => {
   assert.equal(upscaleCost(640, 640), 1);
 });
 
-test("focused inpainting surrounds a detail mask with context but bills the selected request canvas", () => {
-  const mask = new Uint8ClampedArray(512*768*4);
-  for(let y=100;y<120;y++)for(let x=200;x<240;x++)mask[(y*512+x)*4]=255;
-  const crop=focusedCrop(mask,512,768,1)!;
-  assert.equal(crop.width,crop.height);assert.ok(crop.x<=200&&crop.y<=100&&crop.x+crop.width>=240&&crop.y+crop.height>=120);
-  assert.ok(crop.x>=0&&crop.y>=0&&crop.x+crop.width<=512&&crop.y+crop.height<=768);
-  assert.equal(focusedCrop(new Uint8ClampedArray(16),2,2,1),null);
-  const s={...DEFAULT_SETTINGS,model:Model.V4_5,width:1024,height:1024,imageSource:{...source,mode:"infill" as const,mask:"test",focused:true}};
-  assert.deepEqual(imageToolOutputSize(s),{width:832,height:1216});
-  assert.equal(estimateCost(s,null).total,20);
-  assert.equal(estimateCost({...s,width:1536,height:1536},null).total,45);
-  assert.deepEqual(buildPayload({...s,imageSource:{...s.imageSource,inpaintStrength:0.6}},1).parameters.img2img,{strength:0.6,color_correct:true});
+test("focused inpainting uses the padded mask grid, scales small regions and keeps large regions", () => {
+  const mask = new Uint8ClampedArray(512 * 768 * 4);
+  for (let y = 100; y < 120; y++) for (let x = 200; x < 240; x++) mask.fill(255, (y * 512 + x) * 4, (y * 512 + x) * 4 + 4);
+  const crop = focusedCrop(mask, 512, 768)!;
+  assert.deepEqual(crop, { x: 104, y: 0, width: 232, height: 216 });
+  assert.equal(focusedCrop(new Uint8ClampedArray(64 * 64 * 4), 64, 64), null);
+  assert.deepEqual(focusedRequestSize(crop.width, crop.height), { width: 1024, height: 960 });
+  assert.deepEqual(focusedRequestSize(1024, 824), { width: 1024, height: 832 });
+  assert.deepEqual(focusedRequestSize(1024, 816), { width: 1088, height: 896 });
+  const characters = [
+    { prompt: "inside", uc: "", center: { x: 220 / 512, y: 108 / 768 }, enabled: true },
+    { prompt: "outside", uc: "", center: { x: 0, y: 1 }, enabled: true },
+  ];
+  assert.deepEqual(charactersInFocusedRegion(characters, { width: 512, height: 768 }, crop).map(c => c.center),
+    [{ x: 0.5, y: 0.5 }, { x: 0, y: 1 }]);
+
+  const s = { ...DEFAULT_SETTINGS, model: Model.V4_5, width: 1536, height: 1536,
+    imageSource: { ...source, mode: "infill" as const, mask: "test", focused: true, focusedRegion: crop, inpaintStrength: 0.6 } };
+  assert.deepEqual(imageToolOutputSize(s), { width: 832, height: 1216 });
+  const p = buildPayload(s, 1).parameters;
+  assert.deepEqual([p.width, p.height], [1024, 960]);
+  assert.deepEqual(p.img2img, { strength: 0.6, color_correct: true });
+  assert.deepEqual(estimateCost(s, null), estimateCost({ ...s, width: 1024, height: 960, imageSource: { ...s.imageSource, focused: false } }, null));
 });
 
 test("canceling image preparation rejects before decoding or making a paid request", async () => {

@@ -1,5 +1,5 @@
 "use client";
-import { effectiveEffortSettings } from "@/lib/nai/effort";
+import { effectiveEffortSettings, resolveEffortModel } from "@/lib/nai/effort";
 
 import { translateUI } from "@/lib/i18n";
 import { downloadGeneratedImages } from "@/lib/image-actions";
@@ -7,8 +7,9 @@ import { pixelSnap } from "@/lib/pixel-snap";
 import { readImageDimensions } from "@/lib/nai/image-decode";
 import { base64ToBytes, Image as NaiImage } from "@/lib/nai/protocol";
 import { buildPayload } from "@/lib/nai/payload";
+import { focusedRequestSettings, resolveFocusedRegion } from "@/lib/nai/focused-inpainting";
 import { effectiveInpaintingSettings } from "@/lib/nai/image-input";
-import { DEFAULT_PREFERENCES, loadGenerationPreferences, saveGenerationPreferences, estimateCost, augmentCost, upscaleCost, type AccountInfo, type GenerationPreferences } from "@/lib/nai/cost";
+import { DEFAULT_PREFERENCES, loadGenerationPreferences, saveGenerationPreferences, estimateCost, GENERATION_TOO_LONG, augmentCost, uncachedVibeCount, upscaleCost, type AccountInfo, type GenerationPreferences } from "@/lib/nai/cost";
 import { create } from "zustand";
 import { AccountQueryError } from "@/lib/nai/account";
 import { toast } from "sonner";
@@ -25,7 +26,7 @@ import {
   type ConnectionConfig,
 } from "@/lib/nai/client";
 import { DEFAULT_SETTINGS, type GenerationSettings, type ReferenceImage, type CharacterSetting } from "@/lib/nai/types";
-import { supportsStreaming, isV4Model, isV5Model, maxSamples } from "@/lib/nai/models";
+import { supportsStreaming, isV4Model, isV5Model, maxSamples, migrateSmea } from "@/lib/nai/models";
 import { CHARACTER_STARTERS, type CharacterKind } from "@/lib/nai/characters";
 import { activeGenerationSettings, enhanceFactors, ENHANCE_LEVELS, imageToolOutputSize, type Enhancement } from "@/lib/nai/image-tools";
 import type { EmotionOptions, Image } from "@/lib/nai/protocol";
@@ -42,6 +43,7 @@ import {
   loadImages,
   saveImages,
   getGalleryReport,
+  getExportImage,
   type GalleryReport,
   deleteImage as dbDelete,
   clearImages,
@@ -144,7 +146,7 @@ type Store = {
   isPreparing: boolean;
   emptyPromptWarned: boolean;
   paidAcknowledged: boolean;
-  pendingPayment: { settings: GenerationSettings; cost: number; client: NaiClient } | null;
+  pendingPayment: { settings: GenerationSettings; cost: number; client: NaiClient; variationOriginal?: GalleryImage } | null;
   confirmPayment: () => Promise<void>;
   cancelPayment: () => void;
   runSettings: GenerationSettings | null;
@@ -158,7 +160,7 @@ type Store = {
   canCancelGeneration: boolean;
   /** Wall-clock start of the current run, so waits can show elapsed time instead of a frozen ring. */
   runStartedAt: number | null;
-  generate: (approved?: { settings: GenerationSettings; cost: number }, submitted?: GenerationSettings) => Promise<void>;
+  generate: (approved?: { settings: GenerationSettings; cost: number }, submitted?: GenerationSettings, variationOriginal?: GalleryImage) => Promise<void>;
   cancelGenerate: () => void;
   clearError: () => void;
 
@@ -198,6 +200,17 @@ type Store = {
 let accountRequest: { client: NaiClient; promise: Promise<void> } | null = null;
 let libraryWrite: Promise<void> = Promise.resolve();
 let referenceLoad = Promise.resolve();
+
+function normalizedDraft(settings: GenerationSettings): GenerationSettings {
+  settings = resolveEffortModel(settings);
+  const { width, height } = focusedRequestSettings(settings);
+  return { ...settings, nSamples: Math.min(settings.nSamples, maxSamples(width, height)),
+    sampler: isV5Model(settings.model) && settings.sampler === "ddim_v3" ? DEFAULT_SETTINGS.sampler : settings.sampler };
+}
+
+function withVariationOriginal(batch: GalleryImage[], original: GalleryImage): GalleryImage[] {
+  return [{ ...original, batchId: batch[0].batchId, batchIndex: -1, isVariationOriginal: true }, ...batch];
+}
 
 export async function resolveSavedVibes(refs: ReferenceImage[], model: GenerationSettings["model"]) {
   if (!isV4Model(model) || !refs.some(ref => ref.base64 && !vibeEncoding(ref, model))) return refs;
@@ -291,7 +304,8 @@ export const useStore = create<Store>()((set, get) => ({
   enhancement: null,
   beginEnhancement: (source) => {
     const factors = enhanceFactors(source, get().settings.model);
-    set({ enhancement: { source: structuredClone(source), factor: factors[factors.length - 1], magnitude: 3, ...ENHANCE_LEVELS[2], advanced: false }, lastError: null });
+    if (!factors.length) return;
+    set({ enhancement: { source: structuredClone(source), factor: factors[0], magnitude: 3, ...ENHANCE_LEVELS[2], advanced: false }, lastError: null });
   },
   patchEnhancement: (patch) => set(s => {
     if (!s.enhancement) return {};
@@ -301,12 +315,9 @@ export const useStore = create<Store>()((set, get) => ({
   }),
   closeEnhancement: () => set({ enhancement: null }),
   patchSettings: (patch) => set((s) => {
-    const settings = { ...s.settings, ...patch };
-    if (isV5Model(settings.model)) {
-      settings.nSamples = Math.min(settings.nSamples, maxSamples(settings.model, settings.width, settings.height));
-      if (settings.sampler === "ddim_v3") settings.sampler = DEFAULT_SETTINGS.sampler;
-    }
-    return { settings };
+    const settings = normalizedDraft({ ...s.settings, ...patch });
+    const enhancement = s.enhancement && enhanceFactors(s.enhancement.source, settings.model).length ? s.enhancement : null;
+    return { settings, enhancement };
   }),
   resetSettings: () => set({ settings: DEFAULT_SETTINGS }),
   restoreSettings: (snapshot, options) => {
@@ -322,8 +333,7 @@ export const useStore = create<Store>()((set, get) => ({
       prev.vibe.length > 0 ||
       prev.directorReference.length > 0;
 
-    set({ settings: { ...DEFAULT_SETTINGS, ...snapshot,
-      ...(snapshot.imageSource?.mode === "infill" && snapshot.imageSource.focused && snapshot.imageSource.focusedTarget ? snapshot.imageSource.focusedTarget : {}) } });
+    get().patchSettings({ ...DEFAULT_SETTINGS, ...migrateSmea(snapshot) });
     toast.success(options?.message ?? translateUI("Restored — seed {0}, {1} steps", snapshot.seed, snapshot.steps), {
       id: options?.toastId,
       // Only offered when something was actually overwritten. On a fresh form — the common case
@@ -365,7 +375,7 @@ export const useStore = create<Store>()((set, get) => ({
   addReference: (field, ref) => {
     if (get().settings[field].length >= MAX_VIBES) throw new Error("Use between 1 and 16 Vibe references.");
     if (field === "directorReference") ref = { ...ref, referenceType: ref.referenceType ?? "character&style" };
-    set((s) => ({ settings: { ...s.settings, [field]: [...s.settings[field], ref] } }));
+    get().patchSettings({ [field]: [...get().settings[field], ref] });
   },
   updateReference: (field, i, patch) =>
     set((s) => ({
@@ -460,7 +470,18 @@ export const useStore = create<Store>()((set, get) => ({
     const { images } = get();
     const batch = images.filter((i) => i.batchId === batchId).sort((a, b) => a.batchIndex - b.batchIndex);
     if (batch.length) {
-      set({ selectedBatch: batch, selectedImage: batch[0], focusedIndex: null, enhancement: null });
+      const originalId = batch[0].variationOriginalId;
+      const original = originalId && images.find(image => image.id === originalId);
+      const selectedBatch = original ? withVariationOriginal(batch, original) : batch;
+      set({ selectedBatch, selectedImage: selectedBatch[0], focusedIndex: null, enhancement: null });
+      if (originalId && !original) {
+        void getExportImage(originalId).then(image => {
+          if (image && get().selectedBatch === batch) set(s => ({
+            selectedBatch: withVariationOriginal(batch, image),
+            focusedIndex: s.focusedIndex === null ? null : s.focusedIndex + 1,
+          }));
+        }).catch(() => { /* The generated batch remains available when its source cannot be read. */ });
+      }
       if (loadRecipe) {
         get().restoreSettings(batch[0].settings, {
           message: translateUI("Recipe loaded from gallery — seed {0}", batch[0].seed),
@@ -481,11 +502,11 @@ export const useStore = create<Store>()((set, get) => ({
   deleteImage: async (id) => {
     // Optimistic: drop from view immediately, hold the record in memory, and only touch IndexedDB
     // once the undo window closes. A misclick otherwise destroys an unreproducible image.
-    const doomed = get().images.find((i) => i.id === id);
-    if (!doomed) return;
-
     const prevImages = get().images;
     const prevBatch = get().selectedBatch;
+    const original = prevBatch?.find(i => i.id === id && i.isVariationOriginal);
+    const doomed = prevImages.find(i => i.id === id) ?? original;
+    if (!doomed) return;
     const prevSelected = get().selectedImage;
 
     const images = prevImages.filter((i) => i.id !== id);
@@ -534,12 +555,12 @@ export const useStore = create<Store>()((set, get) => ({
           undone = true;
           if (get().galleryClearRevision !== clearRevision) return;
           set((s) => ({
-            images: reinsert(s.images, doomed, imageIndex),
+            images: imageIndex < 0 ? s.images : reinsert(s.images, doomed, imageIndex),
             selectedBatch:
               s.selectedBatch && batchIndex >= 0
-                ? reinsert(s.selectedBatch, doomed, batchIndex)
+                ? reinsert(s.selectedBatch, original ?? doomed, batchIndex)
                 : s.selectedBatch,
-            selectedImage: doomed,
+            selectedImage: original ?? doomed,
           }));
         },
       },
@@ -612,7 +633,7 @@ export const useStore = create<Store>()((set, get) => ({
     const pending = get().pendingPayment;
     if (!pending || get().client !== pending.client) { set({ pendingPayment: null }); return; }
     set({ pendingPayment: null });
-    await get().generate({ settings: pending.settings, cost: pending.cost });
+    await get().generate({ settings: pending.settings, cost: pending.cost }, undefined, pending.variationOriginal);
   },
   runSettings: null,
   runPreview: true,
@@ -633,10 +654,10 @@ export const useStore = create<Store>()((set, get) => ({
     get().client?.cancelGeneration();
   },
   clearError: () => set({ lastError: null }),
-  generate: async (approved, submitted) => {
+  generate: async (approved, submitted, variationOriginal) => {
     const { client } = get();
     const draft = approved?.settings ?? submitted ?? activeGenerationSettings(get().settings, get().enhancement);
-    const settings = structuredClone(effectiveEffortSettings(effectiveInpaintingSettings(draft)));
+    let settings = structuredClone(effectiveEffortSettings(effectiveInpaintingSettings(draft)));
     if (get().isGenerating || get().isPreparing || get().isDirectorProcessing || get().pendingPayment) return;
     if (!client || get().connectionStatus === "invalid") {
       set({ showConnect: true });
@@ -644,15 +665,18 @@ export const useStore = create<Store>()((set, get) => ({
     }
     set({ isPreparing: true });
     try {
+      settings = focusedRequestSettings(await resolveFocusedRegion(settings));
+      settings.nSamples = Math.min(settings.nSamples, maxSamples(settings.width, settings.height));
       buildPayload(settings, settings.seed >= 0 ? settings.seed : 0);
       // Refresh before a request so exhausted V5 allowance cannot silently retain a 0-point label.
       await get().refreshAccount();
       settings.vibe = await resolveSavedVibes(settings.vibe, settings.model);
       if (get().client !== client) return;
       const estimate = estimateCost(settings, get().account, client.uncachedVibes(settings));
-      if (!estimate.valid) throw new Error(translateUI("This resolution and step count exceed the per-image cost limit. Reduce either setting."));
-      const cost = estimate.total;
-      if (!checkAnlasBalance(cost, get().account)) return;
+      if (!estimate.valid) throw new Error(translateUI(GENERATION_TOO_LONG));
+      if (!checkAnlasBalance(estimate.requestTotal, get().account)) return;
+      // A free quote can become payable when the aligned request crosses the Opus size limit.
+      const cost = estimate.requestTotal > 0 ? estimate.total || estimate.requestTotal : 0;
       if (!get().emptyPromptWarned && !settings.prompt.trim() && !settings.imageSource &&
           !settings.characters.some(c => c.enabled && c.prompt.trim())) {
         set({ emptyPromptWarned: true });
@@ -660,7 +684,7 @@ export const useStore = create<Store>()((set, get) => ({
       }
       if (get().preferences.confirmPaid && cost > 0 &&
           ((!get().paidAcknowledged && approved === undefined) || (approved !== undefined && cost > approved.cost))) {
-        set({ pendingPayment: { settings, cost, client } });
+        set({ pendingPayment: { settings, cost, client, variationOriginal } });
         return;
       }
       set({ paidAcknowledged: cost > 0 });
@@ -716,8 +740,8 @@ export const useStore = create<Store>()((set, get) => ({
             filename: `sakura_${batchId}_${i + 1}.png`,
             seed: (baseSeed + f.sampleIndex) >>> 0,
             settings: { ...settings, ...imageToolOutputSize(settings), seed: (baseSeed + f.sampleIndex) >>> 0,
-              imageSource: settings.imageSource?.upscaledEnhance ? null : settings.imageSource?.focused
-                ? { ...settings.imageSource, focusedTarget: { width: settings.width, height: settings.height } } : settings.imageSource },
+              imageSource: settings.imageSource?.upscaledEnhance ? null : settings.imageSource },
+            ...(variationOriginal?.id && variationOriginal.id > 0 ? { variationOriginalId: variationOriginal.id } : {}),
             batchId,
             batchIndex: i,
             batchSize: ordered.length,
@@ -729,8 +753,9 @@ export const useStore = create<Store>()((set, get) => ({
       // The gallery is an overlay below 1280px. Opening it here would cover the result at the exact
       // moment it resolves; on wide layouts it remains a useful persistent confirmation/history.
       const compact = typeof window !== "undefined" && window.matchMedia("(max-width: 1023px)").matches;
-      set({ selectedBatch: saved, selectedImage: saved[0], galleryOpen: !compact });
-      if (get().preferences.autoDownload) downloadGeneratedImages(saved);
+      const selectedBatch = variationOriginal ? withVariationOriginal(saved, variationOriginal) : saved;
+      set({ selectedBatch, selectedImage: selectedBatch[0], focusedIndex: null, galleryOpen: !compact });
+      if (get().preferences.autoDownload) downloadGeneratedImages(selectedBatch);
       return saved;
     };
 
@@ -842,7 +867,7 @@ export const useStore = create<Store>()((set, get) => ({
         const { width, height } = selectedImage.settings;
         const account = get().account;
         const enhanced: GenerationSettings = { ...toolSettings, nSamples: 1,
-          imageSource: { dataUrl: selectedImage.dataUrl, width, height, mode: "img2img", strength: 0.2, noise: 0, inpaintStrength: 1 } };
+          imageSource: { dataUrl: selectedImage.dataUrl, width, height, mode: "img2img", tool: "enhance", strength: 0.2, noise: 0, inpaintStrength: 1 } };
         const cost = kind === "upscale" ? upscaleCost(width, height)
           : kind === "enhance" ? estimateCost(enhanced, account, client!.uncachedVibes(enhanced)).total
           : augmentCost(width, height, kind === "backgroundRemoval", account);
@@ -925,14 +950,14 @@ export const useStore = create<Store>()((set, get) => ({
     // init() didn't restore — so ⌘R wiped it, one key away from the ⌘↵ generate gesture.
     set({ preferences: loadGenerationPreferences() });
     const savedSettings = loadSettings();
-    if (savedSettings) set({ settings: savedSettings });
+    if (savedSettings) get().patchSettings(savedSettings);
     const savedUI = loadUIPrefs();
     if (savedUI) set(savedUI);
     const initialReferences = get().settings;
     referenceLoad = Promise.all([loadStyleLibrary(), loadReferenceSession()]).then(async ([stylePresets, references]) => {
       const current = get().settings;
       const untouched = current.vibe === initialReferences.vibe && current.directorReference === initialReferences.directorReference;
-      set({ stylePresets, styleStatus: "ready", ...(references && untouched ? { settings: { ...current, ...references } } : {}) });
+      set({ stylePresets, styleStatus: "ready", ...(references && untouched ? { settings: normalizedDraft({ ...current, ...references }) } : {}) });
       await backfillVibeCache((references?.vibe ?? []).concat(stylePresets.flatMap(preset => preset.kind === "vibe" ? preset.vibes : [])), warnVibeCacheFull);
     }).catch(() => { set({ styleStatus: "error" }); });
 
@@ -950,6 +975,14 @@ export const useStore = create<Store>()((set, get) => ({
 // Persist the recipe and the panel layout. Debounced rather than per-keystroke — typing a prompt
 // would otherwise serialise the whole settings object on every character.
 if (typeof window !== "undefined") {
+  useStore.subscribe((s, prev) => {
+    const source = s.settings.imageSource;
+    if (source === prev.settings.imageSource || source?.mode !== "infill" || !source.focused || source.focusedRegion) return;
+    void resolveFocusedRegion(s.settings).then(resolved => {
+      if (useStore.getState().settings.imageSource === source)
+        useStore.getState().patchSettings({ imageSource: resolved.imageSource });
+    }).catch(() => { /* The normal submission path reports an invalid mask. */ });
+  });
   let lookup: ReturnType<typeof setTimeout> | undefined;
   useStore.subscribe((s, prev) => {
     const { vibe, model } = s.settings;
@@ -1005,7 +1038,9 @@ useStore.subscribe((s, prev) => {
   if (prev.paidAcknowledged && s.settings === prev.settings && s.enhancement === prev.enhancement &&
       s.client === prev.client && s.account === prev.account) return;
   const settings = activeGenerationSettings(s.settings, s.enhancement);
-  if (estimateCost(settings, s.account, s.client?.uncachedVibes(settings) ?? settings.vibe.filter(ref => !vibeEncoding(ref, settings.model)).length).total === 0) {
+  const source = settings.imageSource;
+  if (source?.mode === "infill" && source.focused && !source.focusedRegion) return;
+  if (estimateCost(settings, s.account, uncachedVibeCount(settings, s.client)).requestTotal === 0) {
     useStore.setState({ paidAcknowledged: false });
   }
 });

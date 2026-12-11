@@ -275,7 +275,8 @@ export function recipeFromNovelAIMetadata(
     imported.add("dynamic thresholding");
   }
 
-  const autoSmea = boolean(pick(bag, "autoSmea", "auto_smea", "sm"));
+  const autoSmea = boolean(pick(bag, "autoSmea", "auto_smea"));
+  const smea = boolean(pick(bag, "sm", "smea"));
   const smeaDyn = boolean(pick(bag, "smeaDyn", "smea_dyn", "sm_dyn"));
   const variety = boolean(pick(bag, "varietyPlus", "variety_plus"));
   const sigma = number(pick(bag, "skip_cfg_above_sigma"));
@@ -283,9 +284,10 @@ export function recipeFromNovelAIMetadata(
     settings.varietyPlus = variety ?? (sigma! > 0);
     imported.add("Variety+");
   }
-  if (autoSmea !== null || smeaDyn !== null) {
+  if (autoSmea !== null || smea !== null || smeaDyn !== null) {
     settings.autoSmea = autoSmea === true;
-    settings.smeaDyn = settings.autoSmea && smeaDyn === true;
+    settings.smea = smea === true;
+    settings.smeaDyn = smeaDyn === true;
     imported.add("SMEA");
   }
 

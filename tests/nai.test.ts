@@ -52,7 +52,7 @@ test("V5 auto text respects manual text and disabled auto text, preserves repeat
   assert.equal(v5Prompt(settings({ prompt: "cat, Text: Hello", characters: [char()], qualityPreset: "standard" })), "cat, very aesthetic, masterpiece, no text, Text: Hello");
 });
 test("V5 validates pixel cap, batch limit, character count and coordinates before network I/O", () => {
-  assert.throws(() => buildPayload(settings({ width: 2048, height: 2048 }), 1), /pixels/);
+  assert.throws(() => buildPayload(settings({ width: 2048, height: 2048 }), 1), /generation dimensions/);
   assert.throws(() => buildPayload(settings({ nSamples: 5 }), 1), /at most 4/);
   assert.doesNotThrow(() => buildPayload(settings({ width: 512, height: 512, nSamples: 8 }), 1));
   assert.doesNotThrow(() => buildPayload(settings({ characters: Array.from({ length: 22 }, () => char()) }), 1));
@@ -61,7 +61,7 @@ test("V5 validates pixel cap, batch limit, character count and coordinates befor
 });
 test("legacy builders preserve generation settings, V4+ captions and V3 SMEA", () => {
   for (const model of Object.values(Model)) {
-    const p = buildPayload(settings({ model, autoSmea: true, scale: 6.2, negativePrompt: "bad shoes" }), 32).parameters;
+    const p = buildPayload(settings({ model, autoSmea: false, smea: true, scale: 6.2, negativePrompt: "bad shoes" }), 32).parameters;
     assert.equal(p.scale, 6.2); assert.equal(p.seed, 32); assert.match(String(p.negative_prompt), /bad shoes/);
     assert.equal(p.sm, model === Model.V3 || model === Model.FURRY);
     assert.equal(Boolean(p.v4_prompt), model !== Model.V3 && model !== Model.FURRY);
@@ -71,16 +71,16 @@ test("V3 SMEA selection sends and prices the same effective mode", () => {
   const account: AccountInfo = { tier: 1, active: true, anlas: 100, usage: null };
   const dimensions = { width: 832, height: 1216, steps: 23 };
   for (const model of [Model.V3, Model.FURRY]) {
-    for (const [autoSmea, smeaDyn, price] of [[false, false, 17], [true, false, 21], [true, true, 24]] as const) {
-      const s = settings({ model, sampler: Sampler.EULER_ANC, ...dimensions, nSamples: 2, autoSmea, smeaDyn });
+    for (const [smea, smeaDyn, price] of [[false, false, 17], [true, false, 21], [true, true, 24]] as const) {
+      const s = settings({ model, sampler: Sampler.EULER_ANC, ...dimensions, nSamples: 2, autoSmea: false, smea, smeaDyn });
       const p = buildPayload(s, 1).parameters;
-      assert.deepEqual([p.sm, p.sm_dyn], [autoSmea, smeaDyn]);
+      assert.deepEqual([p.sm, p.sm_dyn], [smea, smeaDyn]);
       assert.equal(estimateCost(s, account).total, price * 2);
       assert.equal(estimateCost(s, { ...account, tier: 3 }).total, price);
     }
   }
 
-  const v3 = settings({ model: Model.V3, ...dimensions, autoSmea: true, smeaDyn: true });
+  const v3 = settings({ model: Model.V3, ...dimensions, autoSmea: false, smea: true, smeaDyn: true });
   for (const s of [
     { ...v3, model: Model.V4 },
     { ...v3, sampler: Sampler.DDIM },
@@ -89,10 +89,31 @@ test("V3 SMEA selection sends and prices the same effective mode", () => {
     } })),
   ]) {
     const p = buildPayload(s, 1).parameters;
-    assert.deepEqual([p.sm, p.sm_dyn], [false, false]);
+    assert.deepEqual([p.sm, p.sm_dyn], [!!s.imageSource, !!s.imageSource]);
     assert.equal(estimateCost(s, account).total, 17);
   }
   assert.equal(buildPayload({ ...v3, model: V5_FULL }, 1).parameters.sm_dyn, undefined);
+});
+
+test("V3 auto SMEA follows the area threshold, keeps DYN at large sizes and charges only for text-to-image", () => {
+  for (const model of [Model.V3, Model.FURRY]) {
+    const large = settings({ model, width: 1472, height: 1536, smeaDyn: true });
+    const atThreshold = { ...large, width: 1472, height: 1472 };
+    const low = buildPayload(atThreshold, 1).parameters;
+    const high = buildPayload(large, 1).parameters;
+    assert.deepEqual([low.sm, low.sm_dyn], [false, false]);
+    assert.deepEqual([high.sm, high.sm_dyn], [true, true]);
+    assert.equal(estimateCost(large, null).base, Math.ceil(estimateCost({ ...large, autoSmea: false }, null).base * 1.4));
+    for (const mode of ["img2img", "infill"] as const) {
+      const s = { ...large, imageSource: { mode, dataUrl: "image", mask: "mask", width: large.width, height: large.height,
+        strength: 1, noise: 0, inpaintStrength: 0.25 } };
+      const p = buildPayload(s, 1).parameters;
+      assert.deepEqual([p.sm, p.sm_dyn], [true, true]);
+      assert.equal(p.inpaintImg2ImgStrength, undefined);
+      assert.equal(p.img2img, undefined);
+      assert.equal(estimateCost(s, null).total, estimateCost({ ...large, autoSmea: false }, null).total);
+    }
+  }
 });
 
 test("V3 image recipes and settings presets preserve DYN and read older SMEA presets", () => {
@@ -102,13 +123,14 @@ test("V3 image recipes and settings presets preserve DYN and read older SMEA pre
   const dyn = fromMetadata({ sm: true, sm_dyn: true });
   assert.equal(buildPayload(dyn, 1).parameters.sm_dyn, true);
   const regular = fromMetadata({ sm: true });
-  assert.deepEqual([regular.autoSmea, regular.smeaDyn], [true, false]);
+  assert.deepEqual([regular.autoSmea, regular.smea, regular.smeaDyn], [false, true, false]);
 
   const preset = createStylePreset("DYN", "settings", dyn);
   const [restored] = validateStoredPresets([preset]);
   assert.equal(buildPayload(applyStylePreset(DEFAULT_SETTINGS, restored), 1).parameters.sm_dyn, true);
   assert.equal(preset.kind, "settings");
-  const { smeaDyn: _smeaDyn, ...oldSettings } = preset.settings;
+  const { smeaDyn: _smeaDyn, smea: _smea, ...oldSettings } = preset.settings;
+  oldSettings.autoSmea = true;
   const [legacy] = validateStoredPresets([{ ...preset, settings: oldSettings }]);
   const oldPayload = buildPayload(applyStylePreset(DEFAULT_SETTINGS, legacy), 1).parameters;
   assert.deepEqual([oldPayload.sm, oldPayload.sm_dyn], [true, false]);

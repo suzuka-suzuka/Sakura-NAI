@@ -72,6 +72,16 @@ test("Relay quotes Medium and regular V5 from exact stamina, with legacy allowan
   }
 });
 
+test("Medium with active precise references uses High steps, pricing and stamina", () => {
+  const ref = { base64: "reference", preview: "", strength: 0.6, informationExtracted: 1 };
+  const withReference = { ...settings, steps: 23, directorReference: [ref] };
+  const high: GenerationSettings = { ...withReference, model: V5_FULL };
+  const account = { tier: 3, active: true, anlas: 100, usage: null, relayStaminaImages: 0.5 };
+  assert.deepEqual(buildPayload(withReference, 42), buildPayload(high, 42));
+  assert.deepEqual(estimateCost(withReference, account), estimateCost(high, account));
+  assert.equal(estimateCost(withReference, account).total, 31);
+});
+
 test("Medium inpainting keeps its model and fixed settings", () => {
   const body = buildPayload({...settings,imageSource:{dataUrl:"data:image/png;base64,AA==",mask:"data:image/png;base64,AA==",width:832,height:1216,strength:0.7,noise:0,mode:"infill",inpaintStrength:1}},42);
   assert.equal(body.model,V5_FULL_MEDIUM+"-inpainting"); assert.equal(body.action,"infill");

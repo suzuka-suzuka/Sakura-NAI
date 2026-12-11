@@ -220,7 +220,7 @@ export function BasicTab() {
           </div>
         </Field>
         <Field>
-          <Slider label={translateUI("Batch size")} min={1} max={maxSamples(s.model, s.width, s.height)} value={s.nSamples} onValueChange={(v) => patch({ nSamples: v })} format={(v) => translateUI("{0} image{1}", v, v > 1 ? "s" : "")} />
+          <Slider label={translateUI("Batch size")} min={1} max={maxSamples(s.width, s.height)} value={Math.min(s.nSamples, maxSamples(s.width, s.height))} onValueChange={(v) => patch({ nSamples: v })} format={(v) => translateUI("{0} image{1}", v, v > 1 ? "s" : "")} />
         </Field>
         <Field hint={translateUI("More steps means finer detail and a slower run. 23–28 is typical.")}>
           <Slider label={translateUI("Steps")} showRange min={1} max={50} disabled={isMediumModel(s.model)} value={isMediumModel(s.model) ? 14 : s.steps} onValueChange={(v) => patch({ steps: v })} />

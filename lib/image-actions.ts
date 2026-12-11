@@ -31,8 +31,8 @@ export function downloadDataUrl(dataUrl: string, filename = "image.png") {
 }
 
 /** A browser download failure must never discard a completed generation. */
-export function downloadGeneratedImages(images: { dataUrl: string; filename: string }[]) {
-  try { for (const image of images) downloadDataUrl(image.dataUrl, image.filename); }
+export function downloadGeneratedImages(images: { dataUrl: string; filename: string; isVariationOriginal?: boolean }[]) {
+  try { for (const image of images) if (!image.isVariationOriginal) downloadDataUrl(image.dataUrl, image.filename); }
   catch { toast.error(translateUI("Automatic download failed. Download the images manually.")); }
 }
 

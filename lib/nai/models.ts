@@ -41,8 +41,19 @@ export const V4_MODELS = new Set<Model>([
 export const isV4Model = (m: GenerationModel) => V4_MODELS.has(m as Model);
 export const supportsCharacters = (m: GenerationModel) => isV4Model(m) || isV5Model(m);
 export const supportsStreaming = supportsCharacters;
-export const supportsSmea = ({ model, sampler, imageSource }: Pick<GenerationSettings, "model" | "sampler" | "imageSource">) =>
-  (model === Model.V3 || model === Model.FURRY) && sampler !== Sampler.DDIM && !imageSource;
+export const isV3Model = (model: GenerationModel) => model === Model.V3 || model === Model.FURRY;
+export const supportsSmea = ({ model, sampler }: Pick<GenerationSettings, "model" | "sampler">) =>
+  isV3Model(model) && sampler !== Sampler.DDIM;
+
+export function resolveSmea(s: GenerationSettings) {
+  const settings = migrateSmea(s);
+  const sm = supportsSmea(settings) && (settings.autoSmea ? settings.width * settings.height >= 2166785 : settings.smea === true);
+  return { sm, sm_dyn: sm && settings.smeaDyn === true };
+}
+
+export function migrateSmea<T extends { autoSmea?: boolean; smea?: boolean }>(s: T): T {
+  return s.smea === undefined && s.autoSmea !== undefined ? { ...s, autoSmea: false, smea: s.autoSmea } : s;
+}
 export const supportsPreciseReference = (model: GenerationModel) =>
   isV5Model(model) || model === Model.V4_5 || model === Model.V4_5_CUR;
 export const maxCharacters = (m: GenerationModel) => isV5Model(m) ? 22 : isV4Model(m) ? 6 : 0;
@@ -55,8 +66,8 @@ export function generationSize(width: number, height: number, maxDimension = MAX
   while (w * h > MAX_GENERATION_PIXELS) { if (w >= h) w -= 64; else h -= 64; }
   return { width: w, height: h };
 }
-export const maxSamples = (m: GenerationModel, width: number, height: number) =>
-  !isV5Model(m) ? 8 : width * height <= 360448 ? 8 : width * height <= 409600 ? 6 : 4;
+export const maxSamples = (width: number, height: number) =>
+  width * height <= 360448 ? 8 : width * height <= 409600 ? 6 : 4;
 
 export const SAMPLER_OPTIONS: Option<Sampler>[] = [
   { value: Sampler.EULER, label: "Euler" },

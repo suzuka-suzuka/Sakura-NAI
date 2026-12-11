@@ -1,5 +1,6 @@
 "use client";
 /* eslint-disable @next/next/no-img-element -- Browser-local image data URLs need no remote optimization. */
+import { focusedCrop } from "@/lib/editor-geometry";
 import { useEffect, useRef, useState } from "react";
 import { Pencil, Eraser, PaintBucket, Square, Circle, Minus, Pipette, Undo2, Redo2, Plus, Trash2, Eye, EyeOff, ChevronUp, ChevronDown, Download, X, FlipHorizontal, RotateCw, Upload, Hand, Crop, ZoomIn, ZoomOut, Maximize } from "lucide-react";
 import { toast } from "sonner";
@@ -228,7 +229,7 @@ function EditorSession({ mode, source }: { mode: "draw" | "mask"; source: string
         if (base) { const img = new Image(); img.src = base; await img.decode(); input.getContext("2d")!.drawImage(img, 0, 0, w, h); }
         const output = initial.hasInput && w === initial.dimensions.w && h === initial.dimensions.h ? initial.output : { width: w, height: h };
         const dataUrl = await preserveCanvasMetadata(input.toDataURL("image/png"), source, base !== source || w !== initial.dimensions.w || h !== initial.dimensions.h);
-        patch({ ...output, imageSource: { dataUrl, width:w, height:h, mask:c.toDataURL("image/png"), mode:"infill", strength:settings.imageSource?.strength ?? 0.7, noise:0, inpaintStrength:settings.imageSource?.inpaintStrength ?? 1, focused: settings.imageSource?.focused ?? false } });
+        patch({ ...output, imageSource: { dataUrl, width:w, height:h, mask:c.toDataURL("image/png"), focusedRegion:focusedCrop(pixels.data,w,h) ?? undefined, mode:"infill", strength:settings.imageSource?.strength ?? 0.7, noise:0, inpaintStrength:settings.imageSource?.inpaintStrength ?? 1, focused: settings.imageSource?.focused ?? false } });
       } else {
         const dataUrl = await preserveCanvasMetadata(c.toDataURL("image/png"), source);
         patch({ width:w,height:h,imageSource:{ dataUrl,width:w,height:h,mode:"img2img",strength:settings.imageSource?.strength ?? 0.7,noise:settings.imageSource?.noise ?? 0,inpaintStrength:1 } });

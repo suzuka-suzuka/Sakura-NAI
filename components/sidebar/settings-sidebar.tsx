@@ -5,7 +5,7 @@ import { Menu, X, ChevronDown, RotateCcw, KeyRound, Settings2, PanelLeftClose, D
 import { isMediumModel } from "@/lib/nai/models";
 import { useStore } from "@/lib/store";
 import { translateUI as t, useLocale } from "@/lib/i18n";
-import { SAMPLER_OPTIONS, NOISE_OPTIONS, isV5Model, isV4Model, supportsSmea } from "@/lib/nai/models";
+import { SAMPLER_OPTIONS, NOISE_OPTIONS, isV5Model, isV4Model } from "@/lib/nai/models";
 import { DEFAULT_SETTINGS } from "@/lib/nai/types";
 import { IconButton } from "@/components/ui/icon-button";
 import { Button } from "@/components/ui/button";
@@ -15,16 +15,17 @@ import { SwitchRow } from "@/components/ui/switch";
 import { LanguageSwitch } from "@/components/language-switch";
 import { ThemeControls } from "@/components/theme-controls";
 import { BrandLogo } from "@/components/brand-logo";
-import { GenerationCost } from "@/components/generation-cost";
+import { GENERATION_TOO_LONG } from "@/lib/nai/cost";
+import { GenerationCost, useGenerationCost } from "@/components/generation-cost";
 import { GenerationWait } from "@/components/generation-wait";
 import { OfficialComposer, NumericSlider } from "./official-composer";
+import { SmeaControls } from "./smea-controls";
 import { CompactSampling } from "./compact-sampling";
 
 function SamplingPanel() {
   const s = useStore(st => st.settings), patch = useStore(st => st.patchSettings);
   const selected = useStore(st => st.selectedImage);
   const modern = isV5Model(s.model) || isV4Model(s.model);
-  const smeaAvailable = supportsSmea(s);
   return <div className="space-y-4 px-3 pb-3">
     <NumericSlider label={t("Steps")} disabled={isMediumModel(s.model)} value={isMediumModel(s.model) ? 14 : s.steps} min={1} max={50} onChange={steps => patch({ steps })} />
     {!isV5Model(s.model) && <button type="button" aria-pressed={s.varietyPlus} title={t("Variety+ increases variation without an extra Anlas charge.")} onClick={() => patch({ varietyPlus: !s.varietyPlus })} className={`float-right rounded px-2 py-1 text-[11px] font-semibold ${s.varietyPlus ? "bg-yellow-200 text-yellow-950" : "bg-surface-3 text-muted"}`}>Variety+</button>}
@@ -41,21 +42,14 @@ function SamplingPanel() {
       <NumericSlider label={t("Guidance rescale")} min={0} max={1} step={0.01} disabled={isMediumModel(s.model)} value={isMediumModel(s.model) ? 0 : s.cfgRescale} onChange={cfgRescale => patch({ cfgRescale })} />
       {!isV5Model(s.model) && <label className="block text-xs">{t("Noise schedule")}<Select value={s.noiseSchedule} onChange={e => patch({ noiseSchedule: e.target.value as typeof s.noiseSchedule })}>{NOISE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</Select></label>}
       {!modern && <SwitchRow label={t("Dynamic thresholding")} checked={s.dynamicThresholding} onCheckedChange={dynamicThresholding => patch({ dynamicThresholding })} />}
-      {!modern && <label className="block text-xs">
-        SMEA
-        <Select disabled={!smeaAvailable} value={smeaAvailable && s.autoSmea ? (s.smeaDyn ? "dyn" : "smea") : "off"}
-          onChange={e => patch({ autoSmea: e.target.value !== "off", smeaDyn: e.target.value === "dyn" })}>
-          <option value="off">{t("Off")}</option>
-          <option value="smea">SMEA</option>
-          <option value="dyn">SMEA DYN</option>
-        </Select>
-      </label>}
+      <SmeaControls />
     </div></details>
   </div>;
 }
 
 export function SettingsSidebar() {
   useLocale();
+  const cost = useGenerationCost();
   const s = useStore(st => st.settings), patch = useStore(st => st.patchSettings), setUI = useStore(st => st.setUI);
   const generate = useStore(st => st.generate), cancel = useStore(st => st.cancelGenerate);
   const isGenerating = useStore(st => st.isGenerating), isPreparing = useStore(st => st.isPreparing), cancellable = useStore(st => st.canCancelGeneration);
@@ -90,7 +84,7 @@ export function SettingsSidebar() {
     <div className="shrink-0 border-t border-border-soft bg-surface p-3">
       <div className="mb-3 rounded border border-border-soft bg-surface-2/40">
         {sampling ? <>
-          <div className="flex items-center justify-between px-3 py-2 text-xs text-muted"><span>{t("AI settings")}</span><div className="flex"><IconButton size="sm" label={t("Reset sampling settings")} onClick={() => patch({ steps: DEFAULT_SETTINGS.steps, scale: DEFAULT_SETTINGS.scale, seed: -1, sampler: DEFAULT_SETTINGS.sampler, cfgRescale: 0, varietyPlus: false, autoSmea: false, smeaDyn: false })}><RotateCcw /></IconButton><IconButton size="sm" label={t("Collapse sampling")} onClick={() => setSampling(false)}><ChevronDown /></IconButton></div></div>
+          <div className="flex items-center justify-between px-3 py-2 text-xs text-muted"><span>{t("AI settings")}</span><div className="flex"><IconButton size="sm" label={t("Reset sampling settings")} onClick={() => patch({ steps: DEFAULT_SETTINGS.steps, scale: DEFAULT_SETTINGS.scale, seed: -1, sampler: DEFAULT_SETTINGS.sampler, cfgRescale: 0, varietyPlus: false, autoSmea: DEFAULT_SETTINGS.autoSmea, smea: DEFAULT_SETTINGS.smea, smeaDyn: false })}><RotateCcw /></IconButton><IconButton size="sm" label={t("Collapse sampling")} onClick={() => setSampling(false)}><ChevronDown /></IconButton></div></div>
           <div className="max-h-[45dvh] overflow-y-auto"><SamplingPanel /></div>
         </> : <CompactSampling onExpand={() => setSampling(true)} />}
       </div>
@@ -99,7 +93,9 @@ export function SettingsSidebar() {
         <span className="mt-1 block h-1.5 rounded bg-surface-2"><span className="block h-full rounded bg-accent" style={{ width: `${account.usage.isNegative && account.relayStaminaImages === undefined ? 0 : account.usage.percent}%` }} /></span>
       </div>}
       {isGenerating && !cancellable ? <GenerationWait /> : isGenerating ? <Button className="h-11 w-full" onClick={cancel}>{t("Stop")} · {progress}%</Button> :
-        <Button className="h-11 w-full justify-between rounded text-sm font-bold" disabled={isPreparing} onClick={() => void generate()} aria-keyshortcuts="Meta+Enter Control+Enter"><span>{enhancement ? t("Enhance") : t("Generate {0} image(s)", s.nSamples)}</span><span className="rounded bg-bg px-2 py-1 text-accent"><GenerationCost /></span></Button>}
+        <Button className="h-11 w-full justify-between rounded text-sm font-bold" disabled={isPreparing || !cost.valid} onClick={() => void generate()} aria-keyshortcuts="Meta+Enter Control+Enter">
+          {cost.valid ? <><span>{enhancement ? t("Enhance") : t("Generate {0} image(s)", s.nSamples)}</span><span className="rounded bg-bg px-2 py-1 text-accent"><GenerationCost /></span></> : t(GENERATION_TOO_LONG)}
+        </Button>}
     </div>
     <Modal open={activeTab === "advanced"} onClose={() => setUI({ activeTab: "basic" })} title={t("Settings")} className="max-w-lg">
       <div className="space-y-5">

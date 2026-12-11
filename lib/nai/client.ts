@@ -5,13 +5,14 @@ import { NaiTransport } from "./transport";
 import { throwIfAborted } from "./abort";
 import { queryAccount } from "./account";
 import { buildPayload } from "./payload";
+import { resolveEffortModel } from "./effort";
 import { effectiveInpaintingSettings, prepareInpainting } from "./image-input";
-import { prepareFocusedInpainting } from "./focused-inpainting";
+import { focusedRequestSettings, prepareFocusedInpainting, resolveFocusedRegion } from "./focused-inpainting";
 import { generationPngMetadata } from "./png-metadata";
 import { DEFAULT_SETTINGS, type GenerationSettings, type ReferenceImage, type VibeEncoding } from "./types";
-import { MAX_VIBES, matchingVibeEncoding, vibeEncoding } from "./vibes";
+import { activeVibes, MAX_VIBES, matchingVibeEncoding, vibeEncoding } from "./vibes";
 import { readCachedVibe, vibeCacheKey, vibeFingerprint, writeCachedVibe } from "../db/vibe-cache";
-import { isV4Model, isV5Model, supportsStreaming, type GenerationModel } from "./models";
+import { isV4Model, isV5Model, migrateSmea, supportsStreaming, type GenerationModel } from "./models";
 
 // ---- Connection config (persisted in localStorage; the token never leaves the browser) ----
 
@@ -77,7 +78,7 @@ export function loadSettings(): GenerationSettings | null {
     if (!raw) return null;
     // Merged over the defaults so a field added to GenerationSettings later can never come back
     // as undefined from an older stored payload.
-    const settings = { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as Partial<GenerationSettings>) };
+    const settings = { ...DEFAULT_SETTINGS, ...migrateSmea(JSON.parse(raw) as Partial<GenerationSettings>) };
     settings.characters = settings.characters.map(c => ({ ...c, id: c.id ?? crypto.randomUUID() }));
     return settings;
   } catch {
@@ -159,7 +160,7 @@ export class NaiClient {
   uncachedVibes(s: GenerationSettings) {
     if (s.imageSource?.mode === "infill" || !isV4Model(s.model) || activePreciseReferences(s).length) return 0;
     const missing: ReferenceImage[] = [];
-    for (const ref of s.vibe) {
+    for (const ref of activeVibes(s)) {
       if (vibeEncoding(ref, s.model) || this.cachedVibe(ref, s.model) || matchingVibeEncoding(ref, s.model, s.vibe)) continue;
       if (!missing.some(other => other.informationExtracted === ref.informationExtracted && other.base64 === ref.base64)) missing.push(ref);
     }
@@ -195,10 +196,11 @@ export class NaiClient {
   }
   async generate(settings: GenerationSettings, preview = true, previewIntervalMs = 0): Promise<GenerateHandle> {
     const seed = settings.seed >= 0 ? settings.seed : randomSeed();
-    buildPayload(settings, seed); // Validate before allocating/decoding a resized image.
     const controller = new AbortController();
     this.activeController = controller;
     try {
+      settings = resolveEffortModel(focusedRequestSettings(await resolveFocusedRegion(settings, controller.signal)));
+      buildPayload(settings, seed);
       const focused = await prepareFocusedInpainting(settings, controller.signal);
       const inpainting = focused ?? await prepareInpainting(settings, controller.signal);
       const prepared = inpainting.settings;
@@ -240,7 +242,7 @@ export class NaiClient {
 
   private async addReferences(s: GenerationSettings, p: Record<string, unknown>, signal?: AbortSignal) {
     s = effectiveInpaintingSettings(s);
-    const infill = s.imageSource?.mode === "infill";
+    const vibes = activeVibes(s);
     const v5 = isV5Model(s.model);
     const refs = activePreciseReferences(s);
     if (refs.length) {
@@ -250,13 +252,13 @@ export class NaiClient {
       // Official API stores the inverse of the UI fidelity slider.
       p.director_reference_secondary_strength_values = refs.map(r => v5 ? 0 : 1 - (r.fidelity ?? 1));
       p.director_reference_information_extracted = refs.map(() => 1);
-    } else if (!infill && !v5 && s.vibe.length) {
-      if (s.vibe.length > MAX_VIBES) throw new Error("Use between 1 and 16 Vibe references.");
+    } else if (vibes.length) {
+      if (vibes.length > MAX_VIBES) throw new Error("Use between 1 and 16 Vibe references.");
       // Validate all references before an encoding request can consume Anlas.
-      if (s.vibe.some(ref => !vibeEncoding(ref, s.model) && !ref.base64)) throw new Error("This Vibe has no encoding for the selected model. Switch to a compatible model or upload its original image.");
+      if (vibes.some(ref => !vibeEncoding(ref, s.model) && !ref.base64)) throw new Error("This Vibe has no encoding for the selected model. Switch to a compatible model or upload its original image.");
       const images: string[] = [];
-      const available = s.vibe.filter(ref => ref.encodings?.length);
-      for (const ref of s.vibe) {
+      const available = vibes.filter(ref => ref.encodings?.length);
+      for (const ref of vibes) {
         if (!isV4Model(s.model)) { images.push(ref.base64); continue; }
         const stored = vibeEncoding(ref, s.model);
         let encoding = stored ?? matchingVibeEncoding(ref, s.model, available);
@@ -272,9 +274,9 @@ export class NaiClient {
         images.push(encoding.data);
       }
       p.reference_image_multiple = images;
-      p.reference_strength_multiple = s.vibe.map(r => r.strength);
+      p.reference_strength_multiple = vibes.map(r => r.strength);
       if (isV4Model(s.model)) p.normalize_reference_strength_multiple = s.normalizeReferenceStrength ?? false;
-      p.reference_information_extracted_multiple = s.vibe.map(r => r.informationExtracted);
+      p.reference_information_extracted_multiple = vibes.map(r => r.informationExtracted);
     }
   }
 
@@ -309,9 +311,11 @@ export class NaiClient {
   async enhance(img: ImageInput, settings: GenerationSettings = DEFAULT_SETTINGS) {
     const parsed = await parseImage(img);
     const seed = settings.seed >= 0 ? settings.seed : randomSeed();
-    const effective = { ...DEFAULT_SETTINGS, ...settings, imageSource: null, width: parsed.width, height: parsed.height, nSamples: 1 };
+    const effective = resolveEffortModel({ ...settings, width: parsed.width, height: parsed.height, nSamples: 1,
+      imageSource: { dataUrl: parsed.base64, width: parsed.width, height: parsed.height,
+        mode: "img2img", tool: "enhance", strength: 0.2, noise: 0, inpaintStrength: 1 },
+    });
     const payload = buildPayload(effective, seed);
-    payload.action = "img2img";
     delete payload.parameters.stream;
     Object.assign(payload.parameters, { image: parsed.base64, strength: 0.2, noise: 0, extra_noise_seed: seed, add_original_image: false });
     await this.addReferences(effective, payload.parameters);

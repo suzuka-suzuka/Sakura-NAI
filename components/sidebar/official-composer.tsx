@@ -3,12 +3,13 @@
 
 import { useId, useRef, useState } from "react";
 import { ArrowLeftRight, Expand, Pencil, Upload, Trash2, RectangleHorizontal, RectangleVertical, Square, ImagePlus, Eraser, PanelTopClose, PanelTopOpen, Palette } from "lucide-react";
+import { focusedRequestSettings } from "@/lib/nai/focused-inpainting";
 import { EffortToggle } from "./effort-toggle";
 import { isMediumModel, V5_CURATED, V5_FULL, V5_FULL_MEDIUM } from "@/lib/nai/models";
 import { useStore } from "@/lib/store";
 import { MAX_GENERATION_DIMENSION, snapGenerationDimension } from "@/lib/nai/dimensions";
 import { translateUI as t, useLocale } from "@/lib/i18n";
-import { MODEL_OPTIONS, modelLabel, isV5Model, isV4Model, SIZE_TIERS, presetDims, tierAspectForSize, maxSamples } from "@/lib/nai/models";
+import { MODEL_OPTIONS, modelLabel, isV5Model, isV4Model, isV3Model, SIZE_TIERS, presetDims, tierAspectForSize, maxSamples } from "@/lib/nai/models";
 import { supportsPreciseReferenceSettings } from "@/lib/nai/precise-reference";
 import { QUALITY_PRESETS, NEGATIVE_PRESETS, qualityPreset, type NegativePreset, type QualityPreset } from "@/lib/nai/presets";
 import { prepareImageImport } from "@/lib/recipe-import";
@@ -135,10 +136,10 @@ export function ImageInputPanel() {
         {source && <IconButton label={t("Remove base image")} size="sm" onClick={() => patch({ imageSource: null })}><Trash2 /></IconButton>}
       </div>
       {source && <div className="mt-4 space-y-4">
-        <NumericSlider label={t("Strength")} min={0.01} max={1} step={0.01} value={source.mode === "infill" ? source.inpaintStrength : source.strength} onChange={v => patch({ imageSource: { ...source, ...(source.mode === "infill" ? { inpaintStrength: v } : { strength: v }) } })} />
+        {(source.mode !== "infill" || !isV3Model(s.model)) && <NumericSlider label={t("Strength")} min={0.01} max={1} step={0.01} value={source.mode === "infill" ? source.inpaintStrength : source.strength} onChange={v => patch({ imageSource: { ...source, ...(source.mode === "infill" ? { inpaintStrength: v } : { strength: v }) } })} />}
         {source.mode === "img2img" && <NumericSlider label={t("Noise")} min={0} max={1} step={0.01} value={source.noise} onChange={noise => patch({ imageSource: { ...source, noise } })} />}
         {source.mode === "infill" && <button className="flex items-center gap-2 text-xs text-fg-2" onClick={() => setUI({ imageEditor: { mode: "mask", source: source.dataUrl } })}><Eraser className="size-3" />{t("Edit mask")}</button>}
-        {source.mode === "infill" && <label className="block text-xs"><input type="checkbox" className="mr-2 accent-accent" checked={source.focused ?? false} onChange={e=>patch({ imageSource:{...source,focused:e.target.checked},...(e.target.checked?{width:1024,height:1024}:{}) })} />{t("Focused inpainting")}
+        {source.mode === "infill" && <label className="block text-xs"><input type="checkbox" className="mr-2 accent-accent" checked={source.focused ?? false} onChange={e=>patch({ imageSource: { ...source, focused: e.target.checked } })} />{t("Focused inpainting")}
           {source.focused && <span className="mt-1 block text-muted">{t("Upscale the masked region for detail, then blend it back. Pixels beyond the softened edge stay intact.")}</span>}</label>}
       </div>}
     </div>
@@ -150,6 +151,9 @@ export function ImageInputPanel() {
 export function OfficialComposer() {
   useLocale();
   const s = useStore(st => st.settings), patch = useStore(st => st.patchSettings);
+  const focused = s.imageSource?.mode === "infill" && s.imageSource.focused;
+  const request = focusedRequestSettings(s);
+  const batchLimit = maxSamples(request.width, request.height);
   const [tier, aspect] = tierAspectForSize(s.width, s.height);
   const setSize = (nextTier: string, nextAspect: string) => { const p = presetDims(nextTier, nextAspect); if (p) patch({ width: p.w, height: p.h }); };
   return <>
@@ -168,6 +172,7 @@ export function OfficialComposer() {
     <ImageInputPanel />
     <section className="space-y-3 px-3 pb-5">
       <h3 className="text-[12px] text-muted">{t("Image settings")}</h3>
+      {focused ? <p className="text-sm">{t("Resolution")} {s.imageSource?.focusedRegion ? <span>{request.width} × {request.height}</span> : "—"}</p> : <>
       <div className="flex items-center justify-between gap-3">
         <span className="text-sm font-semibold">{t("Resolution")}</span>
         <div className="flex items-center rounded bg-surface-2">
@@ -187,9 +192,10 @@ export function OfficialComposer() {
         </div>
       </div>
       {s.imageSource?.mode === "infill" && <p className="text-xs text-muted">{t("The image and mask resize together to this output resolution.")}</p>}
+      </>}
       <div className="text-sm font-semibold">{t("Number of images")}</div>
       <div className="flex gap-1 rounded border border-border-soft bg-bg p-1">
-        {Array.from({ length: maxSamples(s.model, s.width, s.height) }, (_, i) => i + 1).map(n => <button key={n} aria-label={t("Generate {0} images", n)} aria-pressed={s.nSamples === n} onClick={() => patch({ nSamples: n })} className={cn("h-8 flex-1 rounded text-sm", s.nSamples === n ? "bg-surface-3 text-fg" : "text-muted hover:bg-surface")}>{n}</button>)}
+        {Array.from({ length: batchLimit }, (_, i) => i + 1).map(n => <button key={n} aria-label={t("Generate {0} images", n)} aria-pressed={Math.min(s.nSamples, batchLimit) === n} onClick={() => patch({ nSamples: n })} className={cn("h-8 flex-1 rounded text-sm", Math.min(s.nSamples, batchLimit) === n ? "bg-surface-3 text-fg" : "text-muted hover:bg-surface")}>{n}</button>)}
       </div>
     </section>
   </>;

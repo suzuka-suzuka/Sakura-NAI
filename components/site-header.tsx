@@ -1,7 +1,8 @@
 "use client";
 
 import { translateUI, useLocale } from "@/lib/i18n";
-import { GenerationCost } from "./generation-cost";
+import { GENERATION_TOO_LONG } from "@/lib/nai/cost";
+import { GenerationCost, useGenerationCost } from "./generation-cost";
 import { GenerationWait } from "./generation-wait";
 import { LanguageSwitch } from "./language-switch";
 import { Images, PanelLeftOpen, Search, Sparkles, Square } from "lucide-react";
@@ -14,6 +15,7 @@ import { cn } from "@/lib/utils";
 
 export function SiteHeader() {
   useLocale();
+  const cost = useGenerationCost();
   const status = useStore((s) => s.connectionStatus);
   const connectionError = useStore((s) => s.connectionError);
   const isPreparing = useStore(s => s.isPreparing);
@@ -72,14 +74,14 @@ export function SiteHeader() {
         <button
           type="button"
           onClick={() => isGenerating ? cancelGenerate() : void generate()}
-          disabled={isPreparing || abortRequested || (isGenerating && !canCancelGeneration)}
-          aria-label={isGenerating ? (canCancelGeneration ? translateUI("Stop generation") : translateUI("Generation in progress")) : translateUI("Generate")}
+          disabled={isPreparing || abortRequested || (isGenerating && !canCancelGeneration) || (!isGenerating && !cost.valid)}
+          aria-label={isGenerating ? (canCancelGeneration ? translateUI("Stop generation") : translateUI("Generation in progress")) : translateUI(cost.valid ? "Generate" : GENERATION_TOO_LONG)}
           aria-keyshortcuts="Meta+Enter Control+Enter"
           title={isGenerating
             ? canCancelGeneration
               ? translateUI("Stop — finished images are kept")
               : translateUI("Generation in progress")
-            : translateUI("Generate — Ctrl + Enter")}
+            : translateUI(cost.valid ? "Generate — Ctrl + Enter" : GENERATION_TOO_LONG)}
           className={cn(
             "inline-flex h-9 items-center justify-center gap-1.5 rounded-[9px] bg-accent px-2.5 text-[12.5px] font-bold text-on-accent shadow-[var(--glow-accent)]",
             "transition-[filter,transform] duration-fast ease-out hover:brightness-[1.07] active:scale-[0.97] disabled:pointer-events-none disabled:opacity-70 xl:hidden",
@@ -92,7 +94,7 @@ export function SiteHeader() {
               ? <Square className="size-3.5" />
               : <GenerationWait className="h-9 w-10 px-0 text-on-accent" />
             : <Sparkles className="size-4" />}
-          {(!isGenerating || canCancelGeneration) && <span className="hidden sm:inline">
+          {(isGenerating ? canCancelGeneration : cost.valid) && <span className="hidden sm:inline">
             {abortRequested ? translateUI("Stopping") : isGenerating ? (canCancelGeneration ? translateUI("Stop") : translateUI("Working")) : translateUI("Generate")}
           </span>}
           {!isGenerating && <GenerationCost />}

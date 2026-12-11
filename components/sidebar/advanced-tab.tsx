@@ -1,6 +1,7 @@
 "use client";
 
 import { translateUI, useLocale } from "@/lib/i18n";
+import { SmeaControls } from "./smea-controls";
 import { isMediumModel } from "@/lib/nai/models";
 import { useStore } from "@/lib/store";
 import { NOISE_OPTIONS, isV5Model, isV4Model } from "@/lib/nai/models";
@@ -60,15 +61,7 @@ export function AdvancedTab() {
             onCheckedChange={(v) => patch({ dynamicThresholding: v })}
           />
         </Field>
-        <Field>
-          <SwitchRow
-            label={translateUI("Auto SMEA")}
-            hint={translateUI("Improves coherence at large resolutions. Ignored on small sizes.")}
-            disabled={modern}
-            checked={!modern && s.autoSmea}
-            onCheckedChange={(v) => patch({ autoSmea: v })}
-          />
-        </Field>
+        <SmeaControls />
       </Section>
 
       {!v5 && <Section title={translateUI("Vibe transfer")} description={translateUI("{0} reference{1}", s.vibe.length, s.vibe.length === 1 ? "" : "s")} collapsible defaultOpen={s.vibe.length > 0}>

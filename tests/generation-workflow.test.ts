@@ -10,10 +10,11 @@ import { EventType, Image, Model } from "../lib/nai/protocol";
 import { estimateCost, parseAccount, type AccountInfo } from "../lib/nai/cost";
 import { qualityText, negativeText, NEGATIVE_PRESETS, QUALITY_PRESETS } from "../lib/nai/presets";
 import { buildPayload } from "../lib/nai/payload";
+import { downloadGeneratedImages } from "../lib/image-actions";
 import { fitPreviewGrid } from "../lib/preview-layout";
-import type { GalleryImage } from "../lib/db/gallery";
+import { loadImages, type GalleryImage } from "../lib/db/gallery";
 import { characterKind } from "../lib/nai/characters";
-import { activeGenerationSettings, imageToolOutputSize } from "../lib/nai/image-tools";
+import { activeGenerationSettings, imageToolSettings, imageToolOutputSize } from "../lib/nai/image-tools";
 
 const opus: AccountInfo = { tier: 3, active: true, anlas: 1000, usage: { percent: 30, isNegative: false } };
 const cfg = { host: "https://example.invalid", token: "not-a-real-token", maxRetries: 0, baseDelay: 0 };
@@ -58,16 +59,51 @@ test("an empty prompt warns once and submits through the normal generation flow"
 });
 
 test("focused inpainting saves full output dimensions while restoring its priced detail request", async t => {
-  const imageSource={dataUrl:"data:image/png;base64,source",width:640,height:768,mode:"infill" as const,mask:"mask",strength:0.7,noise:0,inpaintStrength:1,focused:true};
-  const {generate}=setup(t,{model:Model.V4_5,width:1024,height:1024,imageSource});
+  const imageSource = { dataUrl: "data:image/png;base64,source", width: 640, height: 768, mode: "infill" as const,
+    mask: "mask", strength: 0.7, noise: 0, inpaintStrength: 1, focused: true, focusedRegion: { x: 16, y: 32, width: 256, height: 192 } };
+  const { generate } = setup(t, { model: Model.V4_5, width: 1536, height: 1536, imageSource });
   await useStore.getState().generate();
   const result=useStore.getState().selectedImage!;
-  assert.deepEqual([generate.mock.calls[0].arguments[0].width,generate.mock.calls[0].arguments[0].height],[1024,1024]);
+  assert.deepEqual([generate.mock.calls[0].arguments[0].width,generate.mock.calls[0].arguments[0].height],[1152,832]);
   assert.deepEqual([result.settings.width,result.settings.height],[640,768]);
-  assert.deepEqual(result.settings.imageSource?.focusedTarget,{width:1024,height:1024});
+  assert.deepEqual(result.settings.imageSource?.focusedRegion, imageSource.focusedRegion);
   useStore.getState().restoreSettings(result.settings);
-  assert.deepEqual([useStore.getState().settings.width,useStore.getState().settings.height],[1024,1024]);
+  const restored = activeGenerationSettings(useStore.getState().settings, null);
+  assert.deepEqual([restored.width, restored.height], [1152, 832]);
   assert.equal(estimateCost(useStore.getState().settings,opus).total,0);
+});
+
+test("large focused inpainting quotes the original crop and submits the aligned canvas", async t => {
+  const { client, generate } = setup(t, { model: Model.V4_5, steps: 28, nSamples: 1,
+    imageSource: { dataUrl: "source", width: 1024, height: 1280, mode: "infill",
+      mask: "mask", strength: 0.7, noise: 0, inpaintStrength: 1, focused: true,
+      focusedRegion: { x: 0, y: 0, width: 1000, height: 1056 } } });
+  assert.equal(estimateCost(useStore.getState().settings, opus).total, 21);
+
+  let anlas = 21;
+  t.mock.method(client, "account", async () => ({ ...opus, anlas }));
+  await useStore.getState().generate();
+  assert.equal(generate.mock.callCount(), 0);
+  assert.equal(useStore.getState().pendingPayment, null);
+
+  anlas = 22;
+  await useStore.getState().generate();
+  assert.equal(useStore.getState().pendingPayment?.cost, 21);
+  await useStore.getState().confirmPayment();
+  assert.equal(generate.mock.callCount(), 1);
+  const { width, height } = buildPayload(generate.mock.calls[0].arguments[0], 123).parameters;
+  assert.deepEqual([width, height], [1024, 1088]);
+});
+
+test("focused inpainting still asks for confirmation if alignment exceeds the Opus free size", async t => {
+  const { generate } = setup(t, { model: Model.V4_5, steps: 28, nSamples: 1,
+    imageSource: { dataUrl: "source", width: 1024, height: 1280, mode: "infill",
+      mask: "mask", strength: 0.7, noise: 0, inpaintStrength: 1, focused: true,
+      focusedRegion: { x: 0, y: 0, width: 832, height: 1248 } } });
+  assert.equal(estimateCost(useStore.getState().settings, opus).total, 0);
+  await useStore.getState().generate();
+  assert.equal(generate.mock.callCount(), 0);
+  assert.equal(useStore.getState().pendingPayment?.cost, 21);
 });
 
 test("V5 preset tooltips and actual payload use identical official text", () => {
@@ -95,6 +131,57 @@ test("image-tool generation submits its snapshot without replacing the active dr
   assert.equal(useStore.getState().images[0].settings.imageSource?.strength,0.5);
 });
 
+test("variation confirmation keeps the original first and saves only the new samples", async t => {
+  const { generate } = setup(t);
+  const [original] = await useStore.getState().appendGalleryImages([{ ...oldImage, id: undefined }]);
+  const submission = imageToolSettings(original, "variations", { settings: useStore.getState().settings });
+  await useStore.getState().generate(undefined, submission, original);
+  assert.equal(useStore.getState().pendingPayment?.cost, estimateCost(submission, opus).total);
+  await useStore.getState().confirmPayment();
+  assert.equal(generate.mock.calls[0].arguments[0].nSamples, 3);
+  const batch = useStore.getState().selectedBatch!;
+  assert.equal(batch.length, 4);
+  assert.equal(batch[0].id, original.id);
+  assert.equal(batch[0].isVariationOriginal, true);
+  assert.ok(batch.slice(1).every(sample => sample.variationOriginalId === original.id && !sample.isVariationOriginal));
+  const saved = (await loadImages()).images;
+  assert.equal(saved.length, 4);
+  assert.equal(saved.filter(sample => sample.id === original.id).length, 1);
+  assert.ok(saved.every(sample => !sample.isVariationOriginal));
+  useStore.getState().selectBatch(batch[1].batchId);
+  assert.equal(useStore.getState().selectedBatch?.[0].isVariationOriginal, true);
+});
+
+test("batch download skips a variations original", t => {
+  const click = t.mock.fn();
+  const globals = globalThis as unknown as Record<string, unknown>;
+  const previous = globals.document;
+  globals.document = {
+    createElement: () => ({ click }),
+    body: { appendChild() {}, removeChild() {} },
+  };
+  t.after(() => { if (previous === undefined) delete globals.document; else globals.document = previous; });
+  t.mock.method(URL, "createObjectURL", () => "blob:mock");
+  t.mock.method(globalThis, "setTimeout", () => 0);
+  downloadGeneratedImages([
+    { ...oldImage, dataUrl: image.toDataURL(), isVariationOriginal: true },
+    ...Array.from({ length: 3 }, () => ({ ...oldImage, dataUrl: image.toDataURL() })),
+  ]);
+  assert.equal(click.mock.callCount(), 3);
+});
+
+test("adding a precise reference switches the sidebar to High and keeps editable steps", async t => {
+  const { generate } = setup(t, { model: V5_FULL_MEDIUM, steps: 31 });
+  useStore.getState().addReference("directorReference", { base64: "ref", preview: "", informationExtracted: 1, strength: 0.6 });
+  assert.equal(useStore.getState().settings.model, V5_FULL);
+  useStore.getState().patchSettings({ model: V5_FULL_MEDIUM });
+  assert.equal(useStore.getState().settings.model, V5_FULL);
+  await useStore.getState().generate();
+  assert.equal(useStore.getState().pendingPayment?.settings.steps, 31);
+  await useStore.getState().confirmPayment();
+  assert.equal(generate.mock.calls[0].arguments[0].model, V5_FULL);
+});
+
 test("sidebar enhancement submission uses edits made while the panel is open", async t => {
   const { generate } = setup(t,{prompt:"draft before enhancing"});
   useStore.getState().beginEnhancement(oldImage);
@@ -119,7 +206,7 @@ test("Max enhancement's paid confirmation freezes its quote and saves the expand
   const quote=activeGenerationSettings(useStore.getState().settings,useStore.getState().enhancement);
   await useStore.getState().generate();
   assert.equal(generate.mock.calls.length,0);
-  assert.equal(useStore.getState().pendingPayment?.cost,16);
+  assert.equal(useStore.getState().pendingPayment?.cost,15);
   assert.deepEqual(useStore.getState().pendingPayment?.settings,quote);
   useStore.getState().patchSettings({prompt:"changed after confirmation opened",steps:50});
   useStore.getState().patchEnhancement({magnitude:5});
@@ -382,7 +469,8 @@ test("a batch with reference encoding checks the entire cost before any paid API
 });
 test("a point shortage blocks Max enhancement using its effective cost and keeps its edits", async t => {
   const { client, generate } = setup(t, { steps: 23 });
-  t.mock.method(client, "account", async () => ({ ...opus, anlas: 15 }));
+  // Max on an 832 × 1216 source at strength 0.2 and 23 steps costs 15 points; one point short blocks it.
+  t.mock.method(client, "account", async () => ({ ...opus, anlas: 14 }));
   useStore.getState().beginEnhancement(oldImage);
   useStore.getState().patchEnhancement({ factor: "max", magnitude: 1 });
   const enhancement = useStore.getState().enhancement;
@@ -459,6 +547,23 @@ test("double clicks during account refresh produce only one generation", async t
   assert.equal(generate.mock.callCount(), 1);
   resolve(opus); // finish post-generation refresh
 });
+test("the 140-point guard applies to Enhance as well as text-to-image", async t => {
+  const { generate } = setup(t, { width: 2048, height: 1536, steps: 46 });
+  const before = useStore.getState().settings;
+  assert.equal(estimateCost(before, null).base, 140);
+  assert.equal(estimateCost(before, null).valid, true);
+  useStore.getState().patchSettings({ steps: 47 });
+  assert.equal(estimateCost(useStore.getState().settings, null).valid, false);
+  useStore.getState().patchSettings({ steps: 50 });
+  useStore.getState().beginEnhancement(oldImage);
+  useStore.getState().patchEnhancement({ factor: "max", strength: 0.99 });
+  const active = useStore.getState();
+  assert.equal(estimateCost(activeGenerationSettings(active.settings, active.enhancement), null).valid, false);
+  await active.generate();
+  assert.equal(generate.mock.callCount(), 0);
+  assert.equal(useStore.getState().pendingPayment, null);
+});
+
 test("over-limit prices never dispatch a generation or request payment confirmation", async t => {
   const { generate } = setup(t, { width: 2048, height: 1536, steps: 50 });
   await useStore.getState().generate();

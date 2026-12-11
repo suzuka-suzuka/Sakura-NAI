@@ -41,16 +41,18 @@ export function frameMask(data: Uint8ClampedArray, sourceWidth: number, sourceHe
   return result;
 }
 
-/** Bound all selected pixels, add context, and prefer the requested aspect ratio. */
-export function focusedCrop(mask: Uint8ClampedArray, width: number, height: number, aspect: number, padding = 96): Frame | null {
+/** Bound the mask with context on the 8-pixel mask grid. */
+export function focusedCrop(mask: Uint8ClampedArray, width: number, height: number, padding = 96): Frame | null {
   let left = width, top = height, right = -1, bottom = -1;
-  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) if (mask[(y * width + x) * 4] > 127) {
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const pixel = (y * width + x) * 4;
+    if (mask[pixel] * mask[pixel + 3] / 255 <= 127) continue;
     left = Math.min(left, x); right = Math.max(right, x); top = Math.min(top, y); bottom = Math.max(bottom, y);
   }
   if (right < 0) return null;
-  let w = Math.min(width, right - left + 1 + padding * 2), h = Math.min(height, bottom - top + 1 + padding * 2);
-  if (w / h < aspect) w = Math.min(width, Math.ceil(h * aspect));
-  else h = Math.min(height, Math.ceil(w / aspect));
-  return { x: Math.max(0, Math.min(width - w, Math.round((left + right + 1 - w) / 2))),
-    y: Math.max(0, Math.min(height - h, Math.round((top + bottom + 1 - h) / 2))), width: w, height: h };
+  const x = Math.max(0, Math.floor((left - padding) / 8) * 8);
+  const y = Math.max(0, Math.floor((top - padding) / 8) * 8);
+  const endX = Math.min(Math.floor(width / 8) * 8, Math.ceil((right + 1 + padding) / 8) * 8);
+  const endY = Math.min(Math.floor(height / 8) * 8, Math.ceil((bottom + 1 + padding) / 8) * 8);
+  return endX > x && endY > y ? { x, y, width: endX - x, height: endY - y } : null;
 }

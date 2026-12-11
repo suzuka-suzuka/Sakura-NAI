@@ -1,6 +1,6 @@
 import { Model, type GenerationPayload } from "./protocol";
 import type { GenerationSettings } from "./types";
-import { isV5Model, V5_CURATED, V5_FULL, V5_FULL_MEDIUM, type GenerationModel } from "./models";
+import { isV3Model, isV5Model, V5_CURATED, V5_FULL, V5_FULL_MEDIUM, type GenerationModel } from "./models";
 import { compositeInpainting, prepareInpaintingMasks } from "./inpainting-composite";
 import { throwIfAborted } from "./abort";
 
@@ -41,13 +41,14 @@ export function applyImageInput(payload: GenerationPayload, s: GenerationSetting
   if (image.mode === "infill") {
     if (!image.mask) throw new Error("Draw an inpainting mask first");
     if (![image.width, image.height].every(n => Number.isInteger(n) && n > 0)) throw new Error("Invalid source image dimensions");
-    if (!Number.isFinite(image.inpaintStrength) || image.inpaintStrength < 0 || image.inpaintStrength > 1)
-      throw new Error("Invalid inpainting strength");
     payload.model = INPAINTING_MODELS[s.model];
     p.mask = imageBytes(image.mask);
-    p.inpaintImg2ImgStrength = image.inpaintStrength;
-    if (image.inpaintStrength !== 1 && (isV5Model(s.model) || s.model.includes("diffusion-4")))
-      p.img2img = { strength: image.inpaintStrength, color_correct: true };
+    if (!isV3Model(s.model)) {
+      if (!Number.isFinite(image.inpaintStrength) || image.inpaintStrength < 0 || image.inpaintStrength > 1)
+        throw new Error("Invalid inpainting strength");
+      p.inpaintImg2ImgStrength = image.inpaintStrength;
+      if (image.inpaintStrength !== 1) p.img2img = { strength: image.inpaintStrength, color_correct: true };
+    }
   }
   return payload;
 }

@@ -5,8 +5,9 @@ import { Sparkles, Images, ImagePlus, Pencil, Eraser, Wand2, Download, Copy, Has
 import { resolveSavedVibes, useStore } from "@/lib/store";
 import { translateUI as t, useLocale } from "@/lib/i18n";
 import type { GalleryImage } from "@/lib/db/gallery";
-import { imageToolSettings } from "@/lib/nai/image-tools";
-import { estimateCost, upscaleCost } from "@/lib/nai/cost";
+import { enhanceFactors, imageToolSettings, VARIATION_DEFAULTS } from "@/lib/nai/image-tools";
+import { estimateCost, GENERATION_TOO_LONG, uncachedVibeCount, upscaleCost } from "@/lib/nai/cost";
+import { effectiveEffortSettings } from "@/lib/nai/effort";
 import { generationSize } from "@/lib/nai/models";
 import { downloadDataUrl, copyImageToClipboard } from "@/lib/image-actions";
 import { IconButton } from "@/components/ui/icon-button";
@@ -27,33 +28,37 @@ export function OfficialImageView({ batch, selected }: { batch: GalleryImage[]; 
   const img = selected ?? batch[0];
   const setUI = useStore(s => s.setUI), patch = useStore(s => s.patchSettings), restore = useStore(s => s.restoreSettings);
   const account = useStore(s => s.account), generate = useStore(s => s.generate), busy = useStore(s => s.isGenerating || s.isPreparing || s.isDirectorProcessing);
-  const client = useStore(s => s.client);
+  const client = useStore(s => s.client), settings = useStore(s => s.settings);
   const [upscale, setUpscale] = useState(false);
   const upscalePrice = upscaleCost(img.settings.width, img.settings.height);
   const beginEnhancement = useStore(s => s.beginEnhancement), closeEnhancement = useStore(s => s.closeEnhancement);
-  const [variations, setVariations] = useState(false), [recipe, setRecipe] = useState(false), [strength, setStrength] = useState(0.5), [noise, setNoise] = useState(0);
+  const [variations, setVariations] = useState(false), [recipe, setRecipe] = useState(false), [strength, setStrength] = useState(VARIATION_DEFAULTS.strength), [noise, setNoise] = useState(VARIATION_DEFAULTS.noise);
   const [pinned, setPinned] = useState<GalleryImage | null>(null);
-  const effective = imageToolSettings(img, "variations", { strength, noise });
-  const [resolved, setResolved] = useState<{ source: typeof img.settings; vibe: typeof effective.vibe } | null>(null);
+  const effective = effectiveEffortSettings(imageToolSettings(img, "variations", { strength, noise, settings }));
+  const { model } = effective;
+  const panelVibe = settings.vibe;
+  const usesVibes = effective.vibe.length > 0;
+  const [resolved, setResolved] = useState<{ source: typeof panelVibe; model: typeof model; vibe: typeof panelVibe } | null>(null);
   const presets = useStore(s => s.stylePresets);
   useEffect(() => {
+    if (!usesVibes) return;
     let active = true;
-    const source = img.settings;
-    void resolveSavedVibes(source.vibe, source.model).then(vibe => {
-      if (active) setResolved({ source, vibe });
+    void resolveSavedVibes(panelVibe, model).then(vibe => {
+      if (active) setResolved({ source: panelVibe, model, vibe });
     });
     return () => { active = false; };
-  }, [img.settings, presets, client]);
-  if (resolved?.source === img.settings) effective.vibe = resolved.vibe;
+  }, [usesVibes, panelVibe, model, presets, client]);
+  if (usesVibes && resolved?.source === panelVibe && resolved.model === model && model.includes("diffusion-4"))
+    effective.vibe = resolved.vibe;
   const { width, height } = effective;
-  const cost = estimateCost(effective, account, client?.uncachedVibes(effective) ?? effective.vibe.length);
+  const cost = estimateCost(effective, account, uncachedVibeCount(effective, client));
   const asInput = () => { closeEnhancement(); patch({ ...generationSize(img.settings.width,img.settings.height),imageSource:{ dataUrl:img.dataUrl,width:img.settings.width,height:img.settings.height,mode:"img2img",strength:0.7,noise:0,inpaintStrength:1 } }); setUI({settingsCollapsed:false}); };
   const edit = (mode: "draw" | "mask") => { closeEnhancement(); patch(generationSize(img.settings.width,img.settings.height)); setUI({imageEditor:{mode,source:img.dataUrl}}); };
   return <div className="flex h-full flex-col">
     <div className="flex shrink-0 flex-wrap justify-center px-3 py-3">
       <div className="flex flex-wrap items-center justify-center rounded border border-border-soft bg-surface px-1">
-        <IconButton label={t("Enhance")} onClick={()=>beginEnhancement(img)} disabled={busy}><Sparkles /></IconButton>
-        <PricedTool label={t("Variations")} price={cost.valid ? cost.total : null} onClick={()=>{closeEnhancement();setVariations(true);}} disabled={busy || !cost.valid}><Images /></PricedTool>
+        <IconButton label={t("Enhance")} onClick={()=>beginEnhancement(img)} disabled={busy || !enhanceFactors(img, settings.model).length}><Sparkles /></IconButton>
+        <PricedTool label={t(cost.valid ? "Variations" : GENERATION_TOO_LONG)} price={cost.valid ? cost.total : null} onClick={()=>{closeEnhancement();setVariations(true);}} disabled={busy || !cost.valid}><Images /></PricedTool>
         <PricedTool label={t("Upscale 2×")} price={upscalePrice} onClick={()=>{closeEnhancement();setUpscale(true);}} disabled={busy || upscalePrice === null}><Scan /></PricedTool>
         <span className="mx-1 h-6 border-l border-border" />
         <IconButton label={t("Use as base image")} onClick={asInput}><ImagePlus /></IconButton>
@@ -89,7 +94,7 @@ export function OfficialImageView({ batch, selected }: { batch: GalleryImage[]; 
         <NumericSlider label={t("Strength")} min={0.01} max={1} step={0.01} value={strength} onChange={setStrength}/>
         <NumericSlider label={t("Noise")} min={0} max={1} step={0.01} value={noise} onChange={setNoise}/>
         <p className="text-xs text-muted">{width} × {height} · {effective.steps} {t("Steps")} · {effective.nSamples} {t("Images")}</p>
-        <Button className="w-full" disabled={busy || !cost.valid} onClick={()=>{setVariations(false);void generate(undefined,effective);}}>{t("Generate variations")} · {cost.total} {t("points")}</Button>
+        <Button className="w-full" disabled={busy || !cost.valid} onClick={()=>{setVariations(false);void generate(undefined,effective,img);}}>{cost.valid ? <>{t("Generate variations")} · {cost.total} {t("points")}</> : t(GENERATION_TOO_LONG)}</Button>
       </div>
     </Modal>
     <Modal open={upscale} onClose={()=>setUpscale(false)} title={t("Upscale 2×")} className="max-w-sm">

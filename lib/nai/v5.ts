@@ -4,7 +4,7 @@ import { Sampler } from "./protocol";
 import type { GenerationSettings } from "./types";
 import { isV5Model, maxSamples } from "./models";
 import { translateUI } from "../i18n";
-import { isGenerationSize } from "./dimensions";
+import { isRequestSize } from "./dimensions";
 import { normalizePromptSettings } from "./prompt-weights";
 
 // Protocol references and capability boundaries are documented in docs/NAI-V5.md.
@@ -31,10 +31,9 @@ export function v5Prompt(s: GenerationSettings) {
 export function buildV5Payload(s: GenerationSettings, seed: number) {
   s = normalizePromptSettings(effectiveEffortSettings(s));
   if (!isV5Model(s.model)) throw new Error("Not a V5 model");
-  if (!isGenerationSize(s.width, s.height))
-    throw new Error(translateUI("V5 dimensions must be multiples of 64, with at most 3,145,728 pixels."));
-  if (!Number.isInteger(s.nSamples) || s.nSamples < 1 || s.nSamples > maxSamples(s.model, s.width, s.height))
-    throw new Error(translateUI("This V5 resolution supports at most {0} images per batch.", maxSamples(s.model, s.width, s.height)));
+  if (!isRequestSize(s)) throw new Error(translateUI("Invalid generation dimensions"));
+  if (!Number.isInteger(s.nSamples) || s.nSamples < 1 || s.nSamples > maxSamples(s.width, s.height))
+    throw new Error(translateUI("This resolution supports at most {0} images per batch.", maxSamples(s.width, s.height)));
   if (!Number.isInteger(s.steps) || s.steps < 1 || s.steps > 50 || !Number.isFinite(s.scale) || s.scale < 1 || s.scale > 10)
     throw new Error(translateUI("V5 needs 1–50 steps and guidance between 1 and 10."));
   const characters = s.characters.filter(c => c.enabled && c.prompt.trim());

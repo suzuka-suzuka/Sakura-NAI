@@ -15,6 +15,8 @@ export type GalleryImage = {
   batchSize: number;
   /** Set when the image is the output of a director tool rather than a fresh generation. */
   processedWith?: string;
+  isVariationOriginal?: boolean;
+  variationOriginalId?: number;
 };
 
 // Keep the original image store; v3 removes only obsolete retention metadata.

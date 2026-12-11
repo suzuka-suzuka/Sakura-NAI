@@ -3,6 +3,8 @@
 import { useId } from "react";
 import { Sparkles, X } from "lucide-react";
 import { useStore } from "@/lib/store";
+import { GENERATION_TOO_LONG } from "@/lib/nai/cost";
+import { effectiveEffortSettings } from "@/lib/nai/effort";
 import { activeGenerationSettings, enhanceFactors, imageToolOutputSize, resolveEnhanceFactor } from "@/lib/nai/image-tools";
 import { translateUI as t, useLocale } from "@/lib/i18n";
 import { GenerationCost, useGenerationCost } from "@/components/generation-cost";
@@ -20,7 +22,7 @@ export function EnhancePanel() {
   const cost = useGenerationCost();
   if (!enhancement) return null;
   const factor = resolveEnhanceFactor(enhancement, settings.model);
-  const effective = activeGenerationSettings(settings, enhancement);
+  const effective = effectiveEffortSettings(activeGenerationSettings(settings, enhancement));
   const output = imageToolOutputSize(effective);
   return <section aria-label={t("Enhance image")} className="absolute inset-x-3 bottom-3 z-10 mx-auto max-h-[calc(100%_-_1.5rem)] max-w-2xl overflow-y-auto rounded border border-border bg-surface p-4 shadow-xl">
     <div className="mb-4 flex items-center gap-2">
@@ -51,8 +53,8 @@ export function EnhancePanel() {
     </div>
     <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
       <span>{output.width} × {output.height} · {effective.steps} {t("Steps")} · 1 {t("Images")}</span>
-      <GenerationCost />
+      {cost.valid && <GenerationCost />}
     </div>
-    <Button className="mt-3 w-full lg:hidden" disabled={busy || !cost.valid} onClick={() => void generate()}>{t("Enhance")} · <GenerationCost /></Button>
+    <Button className="mt-3 w-full lg:hidden" disabled={busy || !cost.valid} onClick={() => void generate()}>{cost.valid ? <>{t("Enhance")} · <GenerationCost /></> : t(GENERATION_TOO_LONG)}</Button>
   </section>;
 }

@@ -1,6 +1,7 @@
 import { Sampler, Noise } from "./protocol";
 import type { QualityPreset, NegativePreset } from "./presets";
 import { type GenerationModel } from "./models";
+import type { Frame } from "../editor-geometry";
 
 // ---- App-facing generation settings (mirrors the form; serializable for the gallery) ----
 
@@ -25,8 +26,8 @@ export type ImageSource = {
   inpaintStrength: number;
   /** Generate only the mask's surrounding crop and composite it back into the source. */
   focused?: boolean;
-  /** Preserve the paid/requested crop dimensions when a gallery entry records full output dimensions. */
-  focusedTarget?: { width: number; height: number };
+  focusedRegion?: Frame;
+  tool?: "enhance" | "variations";
   /** V5 Enhance Max: source-size request, expanded output and billing canvas. */
   upscaledEnhance?: boolean;
 };
@@ -71,6 +72,8 @@ export type GenerationSettings = {
   nSamples: number;
   dynamicThresholding: boolean;
   autoSmea: boolean;
+  /** Absent in older recipes, where autoSmea stored the manual SMEA toggle. */
+  smea?: boolean;
   smeaDyn: boolean;
   varietyPlus: boolean;
   transparentBackground: boolean;
@@ -101,7 +104,8 @@ export const DEFAULT_SETTINGS: GenerationSettings = {
   qualityPreset: "light",
   nSamples: 1,
   dynamicThresholding: false,
-  autoSmea: false,
+  autoSmea: true,
+  smea: false,
   smeaDyn: false,
   varietyPlus: false,
   transparentBackground: false,
