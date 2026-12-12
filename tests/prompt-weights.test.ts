@@ -26,9 +26,13 @@ test("real openings, already safe closings and literal text are preserved", () =
     "-2::blurry::, 0::text::, .5::cat::", "1.04::artist:bm94199 ::",
     "1.04::artist:bm94199, ::", "1.04::artist:bm94199",
     'sign "1.04::artist:bm94199::"', "sign 「1.04::artist:bm94199::」",
+    "sign “1.04::artist:bm94199::”", "sign '1.04::artist:bm94199::'", "sign ‘1.04::artist:bm94199::’",
     "cat, Text: 1.04::artist:bm94199::",
+    "cat text: 1.04::artist:bm94199::",
     "cat\nText: 1.04::artist:bm94199::",
   ]) assert.equal(normalizePromptWeights(input), input);
+  // Apostrophes do not open quotes and prevent normalizing subsequent weights.
+  assert.equal(normalizePromptWeights("it's a cat, 1.04::artist:bm94199::"), "it's a cat, 1.04::artist:bm94199 ::");
 });
 
 test("V4+ wire captions normalize all prompt channels without mutating editor settings", () => {

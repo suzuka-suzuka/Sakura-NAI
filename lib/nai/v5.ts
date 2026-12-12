@@ -1,31 +1,159 @@
 import { effectiveEffortSettings } from "./effort";
 import { qualityText, negativeText, qualityPreset } from "./presets";
 import { Sampler } from "./protocol";
-import type { GenerationSettings } from "./types";
+import type { CharacterSetting, GenerationSettings } from "./types";
 import { isV5Model, maxSamples } from "./models";
 import { translateUI } from "../i18n";
 import { isRequestSize } from "./dimensions";
-import { normalizePromptSettings } from "./prompt-weights";
+import { normalizePromptSettings, TEXT_MARKER } from "./prompt-weights";
+
+export { TEXT_MARKER };
 
 // Protocol references and capability boundaries are documented in docs/NAI-V5.md.
 // Keep V5 capabilities separate from legacy models.
-/** Keep user text verbatim; insert managed tags before a manual Text: block. */
+
+const AUTO_TEXT_MARKER = /(?:^|\s|[,.:[\]{}、。])teXt:(?!:)/;
+const PIPE_SENTINEL = "\u{103b9}";
+const CHOICE_SENTINEL = "\u{12137}";
+const QUOTE_PAIRS: Record<string, string> = { '"': '"', "“": "”", "「": "」", "'": "'", "‘": "’" };
+const SINGLE_QUOTE_PREFIX = /[\s,.]/;
+const WORD_CHAR = /^[\p{L}\p{N}]/u;
+const CJK_CHAR = /[\u3000-\u303F\u3040-\u309F\u30A0-\u30FF\uFF00-\uFF9F\u4E00-\u9FAF\u3400-\u4DBF]/g;
+
+/** Official prompt mixing split: `|` outside `||...||` randomizers; at most 6 segments. */
+export function splitPromptParts(text: string): string[] {
+  const hidden = text
+    .split("||")
+    .map((segment, index) => (index % 2 === 1 ? segment.replaceAll("|", PIPE_SENTINEL) : segment))
+    .join(CHOICE_SENTINEL);
+  const parts = hidden.split("|");
+  const merged = parts.length > 5 ? [...parts.slice(0, 5), parts.slice(5).join("|")] : parts;
+  return merged.map(part => part.replaceAll(PIPE_SENTINEL, "|").replaceAll(CHOICE_SENTINEL, "||"));
+}
+
+/** Extract quoted text following official V5 rules (5 quote styles + apostrophe handling). */
+function quotedTexts(text: string): string[] {
+  const out: string[] = [];
+  let i = 0;
+  while (i < text.length) {
+    const open = text[i];
+    const close = QUOTE_PAIRS[open];
+    const opens = close !== undefined && (open !== "'" || i === 0 || SINGLE_QUOTE_PREFIX.test(text[i - 1]));
+    if (!opens) { i++; continue; }
+    const apostrophe = close === "'" || close === "’";
+    let j = i + 1;
+    while (
+      j < text.length &&
+      (text[j] !== close || (apostrophe && j + 1 < text.length && WORD_CHAR.test(text.slice(j + 1))))
+    ) j++;
+    if (j >= text.length) { i++; continue; }
+    const content = text.slice(i + 1, j).trim();
+    if (content) out.push(content);
+    i = j + 1;
+  }
+  return out;
+}
+
+function splitCharacterRows<T extends Pick<CharacterSetting, "center">>(list: T[]): T[][] {
+  if (list.length <= 1) return [list];
+  const spread = list[list.length - 1].center.y - list[0].center.y;
+  let at = 1;
+  let gap = -1;
+  for (let i = 1; i < list.length; i++) {
+    const d = list[i].center.y - list[i - 1].center.y;
+    if (d > gap) { gap = d; at = i; }
+  }
+  if (spread <= 0.15 && gap <= 0.1) return [list];
+  return [...splitCharacterRows(list.slice(0, at)), ...splitCharacterRows(list.slice(at))];
+}
+
+function autoTextQuotes(
+  prompt: string,
+  chars: Pick<CharacterSetting, "prompt" | "center">[],
+  useCoords: boolean,
+): string[] {
+  const ordered = useCoords
+    ? splitCharacterRows([...chars].sort((a, b) => a.center.y - b.center.y))
+        .flatMap(row => [...row].sort((a, b) => a.center.x - b.center.x))
+    : chars;
+  const groups = [quotedTexts(prompt), ...ordered.map(c => quotedTexts(c.prompt))];
+  const all = groups.flat().join("");
+  const cjk = all.match(CJK_CHAR)?.length ?? 0;
+  if (cjk > 0 && cjk / all.length > 0.3) return groups.flatMap(g => [...g].reverse());
+  return groups.flat();
+}
+
+/** Official V5 auto text: collect quoted text from segment 1 and enabled characters into `teXt: ...`. */
+export function addAutoText(
+  text: string,
+  characters: Pick<CharacterSetting, "prompt" | "center" | "enabled">[],
+  useCoords: boolean,
+): string {
+  const chars = characters.filter(c => c.enabled && c.prompt.trim());
+  if (TEXT_MARKER.test(text) || chars.some(c => TEXT_MARKER.test(c.prompt))) return text;
+  const parts = splitPromptParts(text);
+  const quotes = autoTextQuotes(parts[0], chars, useCoords);
+  if (!quotes.length) return text;
+  const block = `teXt: ${quotes.join("\n\n")}`;
+  const head = parts[0].replace(/[\s,]+$/, "");
+  parts[0] = head ? `${head}, ${block}` : block;
+  return parts.join("|");
+}
+
+/** Strip an auto-generated `teXt: ...` block during PNG import when it matches the extracted quotes. */
+export function removeAutoText(
+  text: string,
+  characters: Pick<CharacterSetting, "prompt" | "center" | "enabled">[],
+  useCoords: boolean,
+): string {
+  const chars = characters.filter(c => c.enabled && c.prompt.trim());
+  return splitPromptParts(text)
+    .map(part => {
+      const match = AUTO_TEXT_MARKER.exec(part);
+      if (!match) return part;
+      const head = part.slice(0, match.index);
+      const block = part.slice(match.index + match[0].length).trim();
+      if (block !== autoTextQuotes(head, chars, useCoords).join("\n\n")) return part;
+      return head.replace(/[\s,]+$/, "");
+    })
+    .join("|");
+}
+
+const withSuffix = (text: string, suffix: string) =>
+  !suffix ? text : text ? `${text}, ${suffix}` : suffix;
+
+function v5QualitySuffix(s: Pick<GenerationSettings, "qualityToggle" | "qualityPreset" | "transparentBackground">) {
+  const q = qualityText(s);
+  if (!s.transparentBackground) return q;
+  return q ? `transparent background, ${q}` : "transparent background";
+}
+
+function applyQualitySuffix(text: string, suffix: string): string {
+  if (!suffix) return text;
+  const parts = splitPromptParts(text);
+  const first = parts[0];
+  const marker = TEXT_MARKER.exec(first);
+  if (!marker) {
+    parts[0] = withSuffix(first, suffix);
+  } else {
+    const segments = first.split(TEXT_MARKER);
+    segments[0] = withSuffix(segments[0], suffix);
+    const sep = /^text:/i.test(marker[0]) && segments[0] ? `, ${marker[0]}` : marker[0];
+    parts[0] = segments.join(sep);
+  }
+  return parts.join("|");
+}
+
+/** Keep user text verbatim; assemble in official V5 order: Furry prefix -> Auto text -> Transparent + Quality tags. */
 export function v5Prompt(s: GenerationSettings) {
-  const input = s.promptMode === "furry" && !/^\s*fur dataset\b/i.test(s.prompt) ? `fur dataset, ${s.prompt}` : s.prompt;
-  const textMatch = /(?:^|[\n,])\s*text\s*:/i.exec(input);
-  const split = textMatch?.index ?? input.length;
-  const visual = input.slice(0, split);
-  const manual = input.slice(split);
-  const quotes = s.autoText && !textMatch
-    ? [input, ...s.characters.filter(c => c.enabled).map(c => c.prompt)]
-      .flatMap(source => [...source.matchAll(/"([^"\n]+)"|「([^」\n]+)」/g)].map(m => (m[1] ?? m[2]).trim()).filter(Boolean))
-    : [];
-  const tags = qualityText(s).split(", ").filter(Boolean);
-  if (s.transparentBackground) tags.push("transparent background");
-  const existing = new Set(visual.split(",").map(tag => tag.trim().toLowerCase()));
-  const added = tags.filter(tag => !existing.has(tag));
-  const positive = visual + (added.length ? `${visual.trim() ? ", " : ""}${added.join(", ")}` : "");
-  return positive + (manual && positive && !/^[,\n]/.test(manual) ? ", " : "") + manual + (quotes.length ? `, teXt: ${quotes.join("\n\n")}` : "");
+  let text = s.prompt;
+  if (s.promptMode === "furry" && !text.startsWith("fur dataset") && !text.startsWith("background dataset")) {
+    text = `fur dataset, ${text}`;
+  }
+  if (s.autoText !== false) {
+    text = addAutoText(text, s.characters, s.useCoords !== false);
+  }
+  return applyQualitySuffix(text, v5QualitySuffix(s));
 }
 
 export function buildV5Payload(s: GenerationSettings, seed: number) {

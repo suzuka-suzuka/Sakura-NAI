@@ -6,7 +6,7 @@ import { DEFAULT_SETTINGS, type CharacterSetting, type GenerationSettings } from
 import { MAX_GENERATION_DIMENSION, MAX_GENERATION_PIXELS } from "./dimensions";
 import { embeddedVibes, vibesFromMetadata } from "./vibes";
 import { QUALITY_PRESETS } from "./presets";
-import { v5Prompt } from "./v5";
+import { removeAutoText, splitPromptParts, TEXT_MARKER } from "./v5";
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -291,6 +291,12 @@ export function recipeFromNovelAIMetadata(
     imported.add("SMEA");
   }
 
+  const characters = readCharacters(bag);
+  if (characters.length || Array.isArray(pick(bag, "characterPrompts", "character_prompts")) || Array.isArray(v4PromptCaption?.char_captions)) {
+    settings.characters = characters;
+    imported.add(`${characters.length} character${characters.length === 1 ? "" : "s"}`);
+  }
+
   const coords = boolean(pick(bag, "use_coords")) ?? boolean(v4Prompt?.use_coords);
   if (coords !== null) settings.useCoords = coords;
   const transparent = boolean(pick(bag, "tag_hint_transparent_background", "transparentBackground"));
@@ -299,14 +305,62 @@ export function recipeFromNovelAIMetadata(
   if (autoText !== null) settings.autoText = autoText;
   // PNG captions already contain expanded quality/UC text.
   if (quality === null && qualityPreset === null && prompt) settings.qualityToggle = false;
-  if (prompt) {
-    const preset = QUALITY_PRESETS.find(p => p.text && (prompt === p.text || prompt.endsWith(`, ${p.text}`)));
-    if (preset) {
-      const basePrompt = prompt === preset.text ? "" : prompt.slice(0, -(preset.text.length + 2));
-      const restored = { ...settings, prompt: basePrompt, qualityPreset: preset.value, qualityToggle: true };
-      // V5 inserts quality tags before Text: and skips tags that already appear earlier.
-      if (!isV5Model(settings.model) || v5Prompt(restored) === v5Prompt({ ...settings, qualityToggle: false })) {
-        settings.prompt = basePrompt;
+  let strippedAutoText = false;
+  if (isV5Model(settings.model) && settings.prompt) {
+    const withoutAutoText = removeAutoText(settings.prompt, settings.characters, settings.useCoords);
+    if (withoutAutoText !== settings.prompt) {
+      settings.prompt = withoutAutoText;
+      settings.autoText = true;
+      strippedAutoText = true;
+    }
+  }
+  if (settings.prompt) {
+    const stripSuffix = (head: string, suffix: string) =>
+      head === suffix ? "" : head.endsWith(`, ${suffix}`) ? head.slice(0, -(suffix.length + 2)) : null;
+
+    if (isV5Model(settings.model)) {
+      const parts = splitPromptParts(settings.prompt);
+      const first = parts[0];
+      const marker = TEXT_MARKER.exec(first);
+      const head = marker ? first.slice(0, marker.index) : first;
+      const tail = marker ? first.slice(marker.index) : "";
+      const candidates: { preset: typeof QUALITY_PRESETS[number]["value"]; suffix: string }[] = [
+        ...(settings.transparentBackground
+          ? [
+              ...QUALITY_PRESETS.filter(p => p.text).map(p => ({ preset: p.value, suffix: `transparent background, ${p.text}` })),
+              { preset: "none" as const, suffix: "transparent background" },
+            ]
+          : []),
+        ...QUALITY_PRESETS.filter(p => p.text).map(p => ({ preset: p.value, suffix: p.text })),
+      ];
+      for (const candidate of candidates) {
+        const stripped = stripSuffix(head, candidate.suffix);
+        if (stripped !== null) {
+          const cleanedHead = strippedAutoText ? stripped.replace(/[\s,]+$/, "") : stripped;
+          parts[0] = cleanedHead + tail;
+          settings.prompt = parts.join("|");
+          if (candidate.preset !== "none") {
+            settings.qualityPreset = candidate.preset;
+            settings.qualityToggle = true;
+            imported.add("quality tags");
+          }
+          break;
+        }
+        if (tail.startsWith(" ") && head === `${candidate.suffix},`) {
+          parts[0] = tail.trimStart();
+          settings.prompt = parts.join("|");
+          if (candidate.preset !== "none") {
+            settings.qualityPreset = candidate.preset;
+            settings.qualityToggle = true;
+            imported.add("quality tags");
+          }
+          break;
+        }
+      }
+    } else {
+      const preset = QUALITY_PRESETS.find(p => p.text && stripSuffix(settings.prompt, p.text) !== null);
+      if (preset) {
+        settings.prompt = stripSuffix(settings.prompt, preset.text)!;
         settings.qualityPreset = preset.value;
         settings.qualityToggle = true;
         imported.add("quality tags");
@@ -314,11 +368,6 @@ export function recipeFromNovelAIMetadata(
     }
   }
   if (ucPreset === null && hasNegativePrompt) settings.ucPreset = 3;
-  const characters = readCharacters(bag);
-  if (characters.length || Array.isArray(pick(bag, "characterPrompts", "character_prompts")) || Array.isArray(v4PromptCaption?.char_captions)) {
-    settings.characters = characters;
-    imported.add(`${characters.length} character${characters.length === 1 ? "" : "s"}`);
-  }
 
   let omittedVibes = false;
   const normalizeReferenceStrength = boolean(pick(bag, "normalizeReferenceStrength", "normalize_reference_strength_multiple"));

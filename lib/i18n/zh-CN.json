@@ -401,7 +401,7 @@
   "Transparent background": "透明背景",
   "Request a PNG with an alpha channel.": "生成带透明通道的 PNG 图片。",
   "Auto text": "自动文字",
-  "Collect quoted text into a Text: block. A manual Text: block takes precedence.": "将引号中的文字汇总为 Text: 区块；手动填写的 Text: 优先。",
+  "Before sending, collect quoted text into a teXt: block without modifying quotes in the input. A manual text: block takes precedence.": "发请求前把引号中的文字汇总成 teXt: 块，输入框里的引号原样保留；手动填写的 text: 优先。",
   "Character reference takes priority over Vibe Transfer.": "同时设置时，角色参考图优先，氛围迁移不参与生成。",
   "Multi-character prompts need a V4, V4.5 or V5 model.": "多角色提示词需要 V4、V4.5 或 V5 模型。",
   "Use character positions": "使用角色位置",

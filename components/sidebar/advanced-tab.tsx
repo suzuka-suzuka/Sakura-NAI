@@ -49,7 +49,7 @@ export function AdvancedTab() {
       </Section>
 
       {v5 && <Section title={translateUI("V5 options")}>
-        <Field><SwitchRow label={translateUI("Auto text")} hint={translateUI('Collect quoted text into a Text: block. A manual Text: block takes precedence.')} checked={s.autoText} onCheckedChange={v => patch({ autoText: v })} /></Field>
+        <Field><SwitchRow label={translateUI("Auto text")} hint={translateUI("Before sending, collect quoted text into a teXt: block without modifying quotes in the input. A manual text: block takes precedence.")} checked={s.autoText} onCheckedChange={v => patch({ autoText: v })} /></Field>
       </Section>}
       <Section title={translateUI("Options")} description={translateUI("Specialized sampling controls")} collapsible defaultOpen={false}>
         <Field>

@@ -122,17 +122,80 @@ test("quality preset text at the end of an imported caption restores the preset"
   }
 });
 
-test("partial or nonfinal quality tags and V5 captions that would change stay in the imported prompt", () => {
+test("partial or nonfinal quality tags stay in the imported prompt while repeated non-deduped V5 presets restore cleanly", () => {
   const preset = QUALITY_PRESETS[0].text;
   for (const prompt of [
     "cat, masterpiece, no text", `cat, ${preset}, rain`, `not ${preset}`,
-    `cat, Text: caption, ${preset}`, `very aesthetic, cat, ${preset}`,
+    `cat, Text: caption, ${preset}`,
   ]) {
     const recipe = recipeFromNovelAIMetadata([{ keyword: "Comment", text: JSON.stringify({ prompt }) }],
       { width: 832, height: 1216 });
     assert.equal(recipe.settings.prompt, prompt);
     assert.equal(recipe.settings.qualityToggle, false);
   }
+  const repeated = `very aesthetic, cat, ${preset}`;
+  const restored = recipeFromNovelAIMetadata([{ keyword: "Comment", text: JSON.stringify({ prompt: repeated }) }],
+    { width: 832, height: 1216 });
+  assert.equal(restored.settings.prompt, "very aesthetic, cat");
+  assert.equal(restored.settings.qualityPreset, "standard");
+  assert.equal(restored.settings.qualityToggle, true);
+  assert.equal(buildPayload(restored.settings, 1).input, repeated);
+});
+
+test("V5 PNG import strips matching auto teXt: blocks, restores presets and transparency, and keeps manual text blocks", () => {
+  const original = settings({
+    prompt: '1girl, "Hello" sign',
+    qualityPreset: "standard",
+    qualityToggle: true,
+    transparentBackground: true,
+    autoText: true,
+    useCoords: true,
+    characters: [
+      { prompt: 'boy saying “Bottom”', uc: "", enabled: true, center: { x: 0.3, y: 0.8 } },
+      { prompt: "girl saying 'Top'", uc: "", enabled: true, center: { x: 0.2, y: 0.2 } },
+    ],
+  });
+  const sent = buildPayload(original, 42);
+  assert.equal(
+    sent.input,
+    '1girl, "Hello" sign,, transparent background, very aesthetic, masterpiece, no text teXt: Hello\n\nTop\n\nBottom',
+  );
+  const imported = recipeFromNovelAIMetadata([{
+    keyword: "Comment",
+    text: JSON.stringify({
+      model: original.model,
+      prompt: sent.input,
+      tag_hint_transparent_background: true,
+      use_coords: true,
+      v4_prompt: sent.parameters.v4_prompt,
+      autoText: false, // Even when saved PNG wrote autoText:false, stripping matching teXt: restores autoText:true.
+    }),
+  }], { width: 832, height: 1216 });
+  assert.equal(imported.settings.prompt, original.prompt);
+  assert.equal(imported.settings.autoText, true);
+  assert.equal(imported.settings.qualityPreset, "standard");
+  assert.equal(imported.settings.qualityToggle, true);
+  assert.equal(imported.settings.transparentBackground, true);
+  assert.equal(buildPayload(imported.settings, 42).input, sent.input);
+
+  // Manual teXt: whose content does not match the quoted text stays intact.
+  const manual = recipeFromNovelAIMetadata([{
+    keyword: "Comment",
+    text: JSON.stringify({ prompt: '1girl, "Hello" sign, teXt: Bye' }),
+  }], { width: 832, height: 1216 });
+  assert.equal(manual.settings.prompt, '1girl, "Hello" sign, teXt: Bye');
+
+  // Legacy Sakura PNG format (`..., quality, teXt: ...`) also strips cleanly.
+  const legacy = recipeFromNovelAIMetadata([{
+    keyword: "Comment",
+    text: JSON.stringify({
+      prompt: '1girl, "Hello", very aesthetic, masterpiece, no text, teXt: Hello',
+      autoText: false,
+    }),
+  }], { width: 832, height: 1216 });
+  assert.equal(legacy.settings.prompt, '1girl, "Hello"');
+  assert.equal(legacy.settings.autoText, true);
+  assert.equal(legacy.settings.qualityPreset, "standard");
 });
 
 test("canvas crop/save/export retains the source recipe and seed, updates size, and marks edits", async () => {

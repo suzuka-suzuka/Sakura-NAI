@@ -49,7 +49,87 @@ test("V5 auto text respects manual text and disabled auto text, preserves repeat
   assert.equal(v5Prompt(settings({ prompt: "Text: hello", qualityPreset: "standard" })), "very aesthetic, masterpiece, no text, Text: hello");
   assert.equal(v5Prompt(settings({ prompt: "cat, cat", qualityToggle: false })), "cat, cat");
   assert.equal(v5Prompt(settings({ prompt: 'sign "Hi"', autoText: false, qualityToggle: false })), 'sign "Hi"');
-  assert.equal(v5Prompt(settings({ prompt: "cat, Text: Hello", characters: [char()], qualityPreset: "standard" })), "cat, very aesthetic, masterpiece, no text, Text: Hello");
+  assert.equal(v5Prompt(settings({ prompt: "cat, Text: Hello", characters: [char()], qualityPreset: "standard" })), "cat,, very aesthetic, masterpiece, no text Text: Hello");
+  // Manual text: in an enabled character prompt also suppresses auto text.
+  assert.equal(
+    v5Prompt(settings({ prompt: 'girl, "Hi"', characters: [{ prompt: "boy, text: Yo", uc: "", enabled: true, center: { x: 0.5, y: 0.5 } }], qualityToggle: false })),
+    'girl, "Hi"',
+  );
+  // Weight closing `text::` is not treated as a text: block.
+  assert.equal(
+    v5Prompt(settings({ prompt: '0::text::, sign "Hi"', qualityToggle: false })),
+    '0::text::, sign "Hi", teXt: Hi',
+  );
+});
+test("V5 auto text aligns with official quote parsing, coordinate ordering, CJK reversal, pipe mixing and tag order", () => {
+  // Five quote styles, multiline quotes, apostrophes, and unclosed quotes.
+  assert.equal(
+    v5Prompt(settings({ prompt: `it's a 'sign' and the dog's bone, 'don't stop', “Curly”, ‘Single’, 「Corner」`, qualityToggle: false })),
+    `it's a 'sign' and the dog's bone, 'don't stop', “Curly”, ‘Single’, 「Corner」, teXt: sign\n\ndon't stop\n\nCurly\n\nSingle\n\nCorner`,
+  );
+  assert.equal(
+    v5Prompt(settings({ prompt: 'unclosed "quote and "Line 1\nLine 2"', qualityToggle: false })),
+    'unclosed "quote and "Line 1\nLine 2", teXt: quote and',
+  );
+  assert.equal(
+    v5Prompt(settings({ prompt: 'sign "Line 1\nLine 2"', qualityToggle: false })),
+    'sign "Line 1\nLine 2", teXt: Line 1\nLine 2',
+  );
+  // CJK-dominant (>30%) reverses quotes within each group (main prompt and each character separately).
+  assert.equal(
+    v5Prompt(settings({
+      prompt: '看板「上」「下」',
+      characters: [{ prompt: 'キャラ「左」「右」', uc: "", enabled: true, center: { x: 0.5, y: 0.5 } }],
+      qualityToggle: false,
+    })),
+    '看板「上」「下」, teXt: 下\n\n上\n\n右\n\n左',
+  );
+  // Custom positions sort characters into visual rows (top-to-bottom, left-to-right).
+  const positioned = [
+    { prompt: 'girl "bottom"', uc: "", enabled: true, center: { x: 0.2, y: 0.8 } },
+    { prompt: 'girl "top-right"', uc: "", enabled: true, center: { x: 0.8, y: 0.25 } },
+    { prompt: 'girl "top-left"', uc: "", enabled: true, center: { x: 0.2, y: 0.2 } },
+  ];
+  assert.equal(
+    v5Prompt(settings({ prompt: "3girls", characters: positioned, useCoords: true, qualityToggle: false })),
+    "3girls, teXt: top-left\n\ntop-right\n\nbottom",
+  );
+  assert.equal(
+    v5Prompt(settings({ prompt: "3girls", characters: positioned, useCoords: false, qualityToggle: false })),
+    "3girls, teXt: bottom\n\ntop-right\n\ntop-left",
+  );
+  // Prompt mixing `|` keeps teXt: and quality tags in segment 1; `||...||` randomizers stay intact.
+  assert.equal(
+    v5Prompt(settings({ prompt: '1girl, ||"A"|"B"|||bg "Ignored"', qualityPreset: "standard" })),
+    '1girl, ||"A"|"B"||,, very aesthetic, masterpiece, no text teXt: A\n\nB|bg "Ignored"',
+  );
+  // Empty main prompt with character quote avoids leading comma and keeps `teXt:` separated from quality tags.
+  assert.equal(
+    v5Prompt(settings({ prompt: "", characters: [char()], qualityToggle: false })),
+    "teXt: Hello",
+  );
+  assert.equal(
+    v5Prompt(settings({ prompt: "", characters: [char()], qualityPreset: "standard" })),
+    "very aesthetic, masterpiece, no text, teXt: Hello",
+  );
+  // Transparent background comes before quality tags, and both precede manual Text: / auto teXt: without deduplication.
+  assert.equal(
+    v5Prompt(settings({ prompt: "1girl, sign, Text: Hello, world", transparentBackground: true, qualityPreset: "standard" })),
+    "1girl, sign,, transparent background, very aesthetic, masterpiece, no text Text: Hello, world",
+  );
+  assert.equal(
+    v5Prompt(settings({ prompt: '1girl, "Hello"', transparentBackground: true, qualityPreset: "standard" })),
+    '1girl, "Hello",, transparent background, very aesthetic, masterpiece, no text teXt: Hello',
+  );
+  // Furry mode skips lowercase `fur dataset` and `background dataset`, matching official checks.
+  assert.equal(
+    v5Prompt(settings({ prompt: "background dataset, forest", promptMode: "furry", qualityToggle: false })),
+    "background dataset, forest",
+  );
+  assert.equal(
+    v5Prompt(settings({ prompt: "Fur dataset, wolf", promptMode: "furry", qualityToggle: false })),
+    "fur dataset, Fur dataset, wolf",
+  );
 });
 test("V5 validates pixel cap, batch limit, character count and coordinates before network I/O", () => {
   assert.throws(() => buildPayload(settings({ width: 2048, height: 2048 }), 1), /generation dimensions/);

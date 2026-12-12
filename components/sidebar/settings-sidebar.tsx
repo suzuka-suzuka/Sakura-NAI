@@ -102,7 +102,7 @@ export function SettingsSidebar() {
         <SwitchRow label={t("Prompt autocomplete")} hint={t("Suggest tags while typing in prompt fields.")} checked={prefs.tagAutocomplete} onCheckedChange={tagAutocomplete => patchPrefs({ tagAutocomplete })} />
         <SwitchRow label={t("Streaming preview")} hint={t("When off, keep the previous image until the new batch is complete.")} checked={prefs.streamPreview} onCheckedChange={streamPreview => patchPrefs({ streamPreview })} />
         <SwitchRow label={t("Confirm paid generation")} hint={t("Ask once when switching from 0 points to a paid generation.")} checked={prefs.confirmPaid} onCheckedChange={confirmPaid => patchPrefs({ confirmPaid })} />
-        <SwitchRow label={t("Auto text")} hint={t('Collect quoted text into a Text: block. A manual Text: block takes precedence.')} checked={s.autoText} onCheckedChange={autoText => patch({ autoText })} />
+        <SwitchRow label={t("Auto text")} hint={t("Before sending, collect quoted text into a teXt: block without modifying quotes in the input. A manual text: block takes precedence.")} checked={s.autoText} onCheckedChange={autoText => patch({ autoText })} />
       </div>
     </Modal>
   </div>;
