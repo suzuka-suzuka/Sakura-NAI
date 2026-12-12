@@ -90,7 +90,7 @@ export function SettingsSidebar() {
       </div>
       {isV5Model(s.model) && account?.tier === 3 && account.usage && <div className="mb-2 rounded border border-border-soft bg-bg p-2 text-[10px] text-accent">
         <span>{t("{0}% of Opus generations remaining", Math.round(account.usage.percent))}</span>
-        <span className="mt-1 block h-1.5 rounded bg-surface-2"><span className="block h-full rounded bg-accent" style={{ width: `${account.usage.isNegative && account.relayStaminaImages === undefined ? 0 : account.usage.percent}%` }} /></span>
+        <span className="mt-1 block h-1.5 rounded bg-surface-2"><span className="block h-full rounded bg-accent" style={{ width: `${account.usage.isNegative ? 0 : account.usage.percent}%` }} /></span>
       </div>}
       {isGenerating && !cancellable ? <GenerationWait /> : isGenerating ? <Button className="h-11 w-full" onClick={cancel}>{t("Stop")} · {progress}%</Button> :
         <Button className="h-11 w-full justify-between rounded text-sm font-bold" disabled={isPreparing || !cost.valid} onClick={() => void generate()} aria-keyshortcuts="Meta+Enter Control+Enter">

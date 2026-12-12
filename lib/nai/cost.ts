@@ -14,16 +14,12 @@ export type AccountInfo = {
   accountType?: number;
   anlas: number | null;
   usage: { percent: number; isNegative: boolean } | null;
-  relayStaminaImages?: number;
 };
 export function parseAccount(value: unknown): AccountInfo {
   const v = value as Record<string, unknown> | null;
   if (!v || typeof v.tier !== "number" || typeof v.active !== "boolean") throw new Error("Invalid subscription response");
   const credits = v.trainingStepsLeft as Record<string, unknown> | undefined;
   const usage = v.usage as Record<string, unknown> | undefined;
-  const relay = v.relay as Record<string, unknown> | undefined;
-  const stamina = relay?.stamina as Record<string, unknown> | undefined;
-  const relayStaminaImages = stamina?.availableImagesExact;
   return {
     tier: v.tier, active: v.active,
     expiresAt: typeof v.expiresAt === "number" && Number.isFinite(v.expiresAt) ? v.expiresAt : undefined,
@@ -31,8 +27,6 @@ export function parseAccount(value: unknown): AccountInfo {
     anlas: typeof credits?.fixedTrainingStepsLeft === "number" && typeof credits?.purchasedTrainingSteps === "number" ? credits.fixedTrainingStepsLeft + credits.purchasedTrainingSteps : null,
     usage: typeof usage?.percent === "number" && typeof usage.isNegative === "boolean"
       ? { percent: Math.max(0, Math.min(100, usage.percent)), isNegative: usage.isNegative } : null,
-    ...(typeof relayStaminaImages === "number" && Number.isFinite(relayStaminaImages) && relayStaminaImages >= 0
-      ? { relayStaminaImages } : {}),
   };
 }
 
@@ -77,17 +71,14 @@ export function uncachedVibeCount(s: GenerationSettings, client?: { uncachedVibe
  * so it has no V5 multiplier and no V5 allowance check.
  * The V5 multiplier is applied AFTER rounding the area/step base, then rounded once more.
  * Opus waives one image's base charge per eligible request, never the entire batch.
- * Relay accounts use exact stamina. Other V5 accounts use the subscription allowance flag.
+ * V5 accounts use the official subscription allowance flag (`usage.isNegative === false`).
  * Unknown accounts never display a free price. Final billing remains server-controlled.
  */
 export function estimateCost(s: GenerationSettings, account: AccountInfo | null, uncachedVibes = 0): CostEstimate {
   s = effectiveEffortSettings(effectiveInpaintingSettings(focusedRequestSettings(s)));
   const v5 = isV5Model(s.model);
   const medium = isMediumModel(s.model);
-  const relayStaminaImages = account?.relayStaminaImages;
-  const allowance = !v5 || (relayStaminaImages !== undefined
-    ? relayStaminaImages >= (medium ? 0.5 : 1)
-    : account?.usage?.isNegative === false);
+  const allowance = !v5 || account?.usage?.isNegative === false;
   const billed = imageToolBillingSize(s);
   const requestArea = billed.width * billed.height;
   const source = s.imageSource;

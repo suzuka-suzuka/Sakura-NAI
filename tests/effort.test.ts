@@ -39,47 +39,42 @@ test("Medium quote matches relay for standard, large and batched Opus generation
   assert.equal(estimateCost(settings,{...opus,usage:{percent:0,isNegative:true}}).total,15);
 });
 
-test("Relay quotes Medium and regular V5 from exact stamina, with legacy allowance fallback", () => {
-  const subscription = { tier: 3, active: true, usage: { percent: 0, isNegative: true } };
-  const quoteAccount = (availableImagesExact: unknown) => parseAccount({
-    ...subscription,
-    relay: { stamina: { availableImagesExact, capacityImages: 280 } },
+test("V5 Medium and regular V5 follow official non-negative usage allowance regardless of extra relay fields", () => {
+  const available = parseAccount({
+    tier: 3, active: true,
+    usage: { percent: 0, isNegative: false },
   });
-
-  const half = quoteAccount(0.5);
-  assert.equal(half.relayStaminaImages, 0.5);
-  assert.equal(estimateCost(settings, half).total, 0);
-  assert.equal(estimateCost({ ...settings, nSamples: 2 }, half).total, 15);
-  assert.equal(estimateCost({ ...settings, width: 1536, height: 1536 }, half).total, 33);
+  assert.equal(estimateCost(settings, available).total, 0);
+  assert.equal(estimateCost({ ...settings, nSamples: 2 }, available).total, 15);
+  assert.equal(estimateCost({ ...settings, width: 1536, height: 1536 }, available).total, 33);
   for (const model of [V5_FULL, V5_CURATED] as const) {
     const regular = { ...settings, model, steps: 23 };
-    assert.equal(estimateCost(regular, half).total, 26);
-    assert.equal(estimateCost(regular, quoteAccount(1)).total, 0);
+    assert.equal(estimateCost(regular, available).total, 0);
   }
-  for (const belowHalf of [0.49, 0]) {
-    assert.equal(estimateCost(settings, quoteAccount(belowHalf)).total, 15);
-  }
-  assert.equal(estimateCost(settings, { ...half, tier: 1 }).total, 15);
+  assert.equal(estimateCost(settings, { ...available, tier: 1 }).total, 15);
 
-  const legacy = parseAccount({ ...subscription, usage: { percent: 0, isNegative: false },
-    relay: { stamina: { availableImages: 1 } } });
-  assert.equal(legacy.relayStaminaImages, undefined);
-  assert.equal(estimateCost(settings, legacy).total, 0);
-  for (const invalid of ["0.5", -1, Infinity]) {
-    const account = quoteAccount(invalid);
-    assert.equal(account.relayStaminaImages, undefined);
-    assert.equal(estimateCost(settings, account).total, 15);
+  const exhausted = parseAccount({
+    tier: 3, active: true,
+    usage: { percent: 0, isNegative: true },
+    relay: { stamina: { availableImagesExact: 0.5, capacityImages: 280 } },
+  });
+  assert.equal(estimateCost(settings, exhausted).total, 15);
+  for (const model of [V5_FULL, V5_CURATED] as const) {
+    assert.equal(estimateCost({ ...settings, model, steps: 23 }, exhausted).total, 26);
   }
 });
 
-test("Medium with active precise references uses High steps, pricing and stamina", () => {
+test("Medium with active precise references uses High steps and pricing", () => {
   const ref = { base64: "reference", preview: "", strength: 0.6, informationExtracted: 1 };
   const withReference = { ...settings, steps: 23, directorReference: [ref] };
   const high: GenerationSettings = { ...withReference, model: V5_FULL };
-  const account = { tier: 3, active: true, anlas: 100, usage: null, relayStaminaImages: 0.5 };
+  const exhausted = { tier: 3, active: true, anlas: 100, usage: { percent: 0, isNegative: true } };
+  const available = { tier: 3, active: true, anlas: 100, usage: { percent: 1, isNegative: false } };
   assert.deepEqual(buildPayload(withReference, 42), buildPayload(high, 42));
-  assert.deepEqual(estimateCost(withReference, account), estimateCost(high, account));
-  assert.equal(estimateCost(withReference, account).total, 31);
+  assert.deepEqual(estimateCost(withReference, exhausted), estimateCost(high, exhausted));
+  assert.equal(estimateCost(withReference, exhausted).total, 31);
+  assert.deepEqual(estimateCost(withReference, available), estimateCost(high, available));
+  assert.equal(estimateCost(withReference, available).total, 5);
 });
 
 test("Medium inpainting keeps its model and fixed settings", () => {

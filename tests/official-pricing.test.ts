@@ -148,7 +148,7 @@ test("dedicated upscale uses the four website price tiers up to 3 MP", () => {
 
 test("inpainting prices the requested model, its strength and the canvas actually sent", () => {
   const infill: ImageSource = { dataUrl: "x", mask: "m", width: 832, height: 1216, mode: "infill", strength: 0.7, noise: 0, inpaintStrength: 1 };
-  const exhausted: AccountInfo = { ...opus, usage: { percent: 0, isNegative: true }, relayStaminaImages: 0 };
+  const exhausted: AccountInfo = { ...opus, usage: { percent: 0, isNegative: true } };
   // V5 Full inpainting keeps the V5 multiplier and allowance; Medium inpainting keeps its reduced formula.
   assert.equal(estimateCost(settings({ imageSource: infill }), null).total, 30);
   assert.equal(estimateCost(settings({ imageSource: infill }), opus).total, 0);

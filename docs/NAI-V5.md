@@ -83,6 +83,6 @@ V5 Full 增加 High（通常）/ Medium（节约）选择，Curated 不提供此
 
 按 2026-11-25 官网前端的报价，Medium 使用 23 步的未取整基础价除以 1.75，再应用 V5 的 1.5 系数、强度和最终取整。普通账户生成一张 832×1216 的图片，High 23 步为 26 Anlas，Medium 14 步为 15 Anlas。
 
-Sakura Relay 的本地体力每次最多抵扣一张图片。Medium 扣 0.5 张体力，V5 Full High 和 V5 Curated 扣 1 张。网页读取 `relay.stamina.availableImagesExact` 按所选模型预估费用。直连 NovelAI 和旧版中转沿用订阅的体力状态。
+V5 体力免费资格与官网保持一致：所有 V5 模型（含 High、Medium、Curated）均统一依据订阅响应中的 `usage.isNegative === false` 判定，不再读取额外的 `relay.stamina.availableImagesExact` 字段；只要仍有剩余体力即按首张免费放行。
 
 来源：[官方 Effort 文档](https://docs.novelai.net/en/image/effort/)、[2026-10-08 公告](https://journal.novelai.net/novelai-diffusion-v5-full-effort-toggle/) 及 novelai.net/image 当日公开脚本。

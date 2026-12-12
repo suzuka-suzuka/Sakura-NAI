@@ -439,19 +439,20 @@ test("exhausted V5 allowance is repriced and blocked when the refreshed points c
   assert.equal(generate.mock.callCount(), 0);
   assert.equal(useStore.getState().pendingPayment, null);
 });
-test("Medium with half a Relay stamina image can generate with zero points", async t => {
-  const { client, generate } = setup(t, { model: V5_FULL_MEDIUM });
-  const account = parseAccount({
-    tier: 3, active: true,
-    trainingStepsLeft: { fixedTrainingStepsLeft: 0, purchasedTrainingSteps: 0 },
-    usage: { percent: 0, isNegative: true },
-    relay: { stamina: { availableImagesExact: 0.5, capacityImages: 280 } },
-  });
-  t.mock.method(client, "account", async () => account);
-  await useStore.getState().generate();
-  assert.equal(generate.mock.callCount(), 1);
-  assert.equal(useStore.getState().pendingPayment, null);
-  assert.equal(useStore.getState().paidAcknowledged, false);
+test("V5 with non-negative usage can generate with zero points across Full and Medium", async t => {
+  for (const model of [V5_FULL, V5_FULL_MEDIUM] as const) {
+    const { client, generate } = setup(t, { model });
+    const account = parseAccount({
+      tier: 3, active: true,
+      trainingStepsLeft: { fixedTrainingStepsLeft: 0, purchasedTrainingSteps: 0 },
+      usage: { percent: 0, isNegative: false },
+    });
+    t.mock.method(client, "account", async () => account);
+    await useStore.getState().generate();
+    assert.equal(generate.mock.callCount(), 1);
+    assert.equal(useStore.getState().pendingPayment, null);
+    assert.equal(useStore.getState().paidAcknowledged, false);
+  }
 });
 
 test("a batch with reference encoding checks the entire cost before any paid API call", async t => {

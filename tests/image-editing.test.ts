@@ -208,7 +208,7 @@ test("V5 Curated inpainting uses the V4.5 payload and pricing even with exhauste
   };
   const v45 = { ...settings, model: Model.V4_5_CUR };
   assert.deepEqual(buildPayload(settings, 17), buildPayload(v45, 17));
-  const opus = { tier: 3, active: true, anlas: 1000, usage: { percent: 0, isNegative: true }, relayStaminaImages: 0 };
+  const opus = { tier: 3, active: true, anlas: 1000, usage: { percent: 0, isNegative: true } };
   assert.deepEqual(estimateCost(settings, opus), estimateCost(v45, opus));
   assert.equal(estimateCost(settings, opus).total, 0);
   assert.equal(estimateCost(settings, opus).usesAllowance, false);
@@ -340,7 +340,7 @@ test("image strength is applied after rounded step cost, and inpainting never ch
 });
 test("V4.5 and V5 Curated inpainting price active precise references like text-to-image, while V5 Full/Medium ignore them", () => {
   const standard = { tier: 1, active: true, anlas: 1000, usage: null };
-  const opus = { tier: 3, active: true, anlas: 1000, usage: { percent: 50, isNegative: false }, relayStaminaImages: 10 };
+  const opus = { tier: 3, active: true, anlas: 1000, usage: { percent: 50, isNegative: false } };
   const ref = { base64: "ref", preview: "", strength: 1, informationExtracted: 1 };
   const outfit = { ...ref, referenceType: "costume" as const };
   const infill = { ...source, mode: "infill" as const, mask: "data:image/png;base64,bWFzaw==", inpaintStrength: 1 };
@@ -355,7 +355,7 @@ test("V4.5 and V5 Curated inpainting price active precise references like text-t
     assert.deepEqual(price({ nSamples: 2, directorReference: [ref, ref] }), [54, 37]);
     assert.deepEqual(price({ nSamples: 2, directorReference: [ref, ref], imageSource: { ...infill, inpaintStrength: 0.5 } }), [38, 29]);
   }
-  const exhaustedOpus = { ...opus, usage: { percent: 0, isNegative: true }, relayStaminaImages: 0 };
+  const exhaustedOpus = { ...opus, usage: { percent: 0, isNegative: true } };
   const v5Curated = estimateCost({ ...DEFAULT_SETTINGS, model: V5_CURATED, steps: 23, imageSource: infill, directorReference: [ref] }, exhaustedOpus);
   assert.equal(v5Curated.total, 5); assert.equal(v5Curated.usesAllowance, false);
 
