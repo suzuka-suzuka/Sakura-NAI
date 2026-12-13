@@ -64,10 +64,10 @@ export function SettingsSidebar() {
       <button className="rounded bg-surface-2 px-3 py-2 text-xs font-semibold" onClick={() => setUI({ showConnect: true })}><span className="text-muted">Anlas: </span>{account?.anlas ?? (client ? "—" : t("Connect"))}</button>
       <div className="flex gap-1">
         <IconButton className="lg:hidden" label={t("Collapse settings")} size="sm" onClick={() => setUI({ settingsCollapsed: true })}><PanelLeftClose /></IconButton>
-        <IconButton label={t("Reset all settings")} onClick={() => {
-          useStore.getState().resetSettings();
+        <IconButton label={t("Reset generation inputs")} onClick={() => {
+          useStore.getState().resetGenerationInputs();
           setMenu(false);
-          toast.success(t("All settings reset"), { id: "settings-reset" });
+          toast.success(t("Generation inputs reset. Sampling settings kept."), { id: "settings-reset" });
         }}><RotateCcw /></IconButton>
         <IconButton label={t("Menu")} onClick={() => setMenu(!menu)}>{menu ? <X /> : <Menu />}</IconButton>
       </div>

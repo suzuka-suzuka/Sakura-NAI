@@ -98,7 +98,7 @@ type Store = {
   // ---- settings ----
   settings: GenerationSettings;
   patchSettings: (patch: Partial<GenerationSettings>) => void;
-  resetSettings: () => void;
+  resetGenerationInputs: () => void;
   restoreSettings: (s: GenerationSettings, options?: RestoreSettingsOptions) => void;
   enhancement: Enhancement | null;
   beginEnhancement: (source: GalleryImage) => void;
@@ -319,7 +319,16 @@ export const useStore = create<Store>()((set, get) => ({
     const enhancement = s.enhancement && enhanceFactors(s.enhancement.source, settings.model).length ? s.enhancement : null;
     return { settings, enhancement };
   }),
-  resetSettings: () => set({ settings: DEFAULT_SETTINGS }),
+  resetGenerationInputs: () => set(s => ({
+    settings: {
+      ...s.settings,
+      prompt: "", negativePrompt: "", characters: [],
+      width: DEFAULT_SETTINGS.width, height: DEFAULT_SETTINGS.height,
+      nSamples: DEFAULT_SETTINGS.nSamples, seed: DEFAULT_SETTINGS.seed,
+      directorReference: [], vibe: [], imageSource: null,
+    },
+    enhancement: null,
+  })),
   restoreSettings: (snapshot, options) => {
     // This replaces the prompt, the negative prompt, every character and every uploaded reference.
     // Its call sites are ~28px glyphs on hover overlays sitting one gap away from "copy seed" —

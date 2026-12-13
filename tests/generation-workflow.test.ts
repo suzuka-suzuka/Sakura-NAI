@@ -36,6 +36,22 @@ function setup(t: TestContext, patch: Partial<GenerationSettings> = {}) {
   return { client, generate };
 }
 
+test("reset clears generation inputs and restores size, count and random seed while keeping sampling settings", () => {
+  const ref = { base64: "ref", preview: "", strength: 0.5, informationExtracted: 1 };
+  const kept = { model: Model.V4_5, steps: 31, scale: 7, cfgRescale: 0.4, varietyPlus: true };
+  useStore.setState({ settings: settings({
+    ...kept, seed: 123, negativePrompt: "blur", width: 1024, height: 1024, nSamples: 3,
+    characters: [{ prompt: "cat", uc: "dog", center: { x: 0.5, y: 0.5 }, enabled: true }],
+    vibe: [ref], directorReference: [ref],
+    imageSource: { dataUrl: oldImage.dataUrl, width: 1024, height: 1024, mode: "img2img", strength: 0.5, noise: 0, inpaintStrength: 1 },
+  }) });
+  useStore.getState().beginEnhancement(oldImage);
+  assert.ok(useStore.getState().enhancement);
+  useStore.getState().resetGenerationInputs();
+  assert.deepEqual(useStore.getState().settings, { ...DEFAULT_SETTINGS, ...kept });
+  assert.equal(useStore.getState().enhancement, null);
+});
+
 test("an empty prompt warns once and submits through the normal generation flow", async t => {
   const { generate } = setup(t, { prompt: "", qualityToggle: false, ucPreset: 3 });
   const warning = t.mock.method(toast, "warning", () => "toast-id");
