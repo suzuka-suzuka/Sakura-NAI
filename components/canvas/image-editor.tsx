@@ -1,8 +1,9 @@
 "use client";
 /* eslint-disable @next/next/no-img-element -- Browser-local image data URLs need no remote optimization. */
-import { focusedCrop } from "@/lib/editor-geometry";
+import { applyFocusMask, DEFAULT_CONTEXT, focusAreas, moveFocus } from "@/lib/focus-selection";
+import { FocusOverlay } from "./focus-overlay";
 import { useEffect, useRef, useState } from "react";
-import { Pencil, Eraser, PaintBucket, Square, Circle, Minus, Pipette, Undo2, Redo2, Plus, Trash2, Eye, EyeOff, ChevronUp, ChevronDown, Download, X, FlipHorizontal, RotateCw, Upload, Hand, Crop, ZoomIn, ZoomOut, Maximize } from "lucide-react";
+import { Pencil, Eraser, PaintBucket, Square, Circle, Minus, Pipette, Undo2, Redo2, Plus, Trash2, Eye, EyeOff, ChevronUp, ChevronDown, Download, X, FlipHorizontal, RotateCw, Upload, Hand, Crop, ZoomIn, ZoomOut, Maximize, Scan } from "lucide-react";
 import { toast } from "sonner";
 import { useStore } from "@/lib/store";
 import { translateUI as t, useLocale } from "@/lib/i18n";
@@ -11,16 +12,16 @@ import { Button } from "@/components/ui/button";
 import { floodFill, opaqueMask } from "@/lib/canvas-tools";
 import { cn } from "@/lib/utils";
 import { useImageViewport } from "@/lib/use-image-viewport";
-import { resizeFrame, frameMask, type Frame, type FrameHandle } from "@/lib/editor-geometry";
+import { focusedCrop, resizeFrame, frameMask, type Frame, type FrameHandle } from "@/lib/editor-geometry";
 import { generationSize } from "@/lib/nai/models";
 import { isGenerationSize, MAX_GENERATION_DIMENSION, snapGenerationDimension } from "@/lib/nai/dimensions";
 import { useFocusTrap } from "@/lib/use-overlay";
 import { preserveCanvasMetadata } from "@/lib/nai/png-metadata";
 import { downloadDataUrl } from "@/lib/image-actions";
 
-type Tool = "brush" | "eraser" | "fill" | "rectangle" | "ellipse" | "line" | "picker" | "hand" | "frame";
+type Tool = "brush" | "eraser" | "fill" | "rectangle" | "ellipse" | "line" | "picker" | "hand" | "frame" | "focus";
 type Layer = { id: number; name: string; url: string; visible: boolean; opacity: number };
-type Snapshot = { layers: Layer[]; dimensions: { w: number; h: number }; base: string | null };
+type Snapshot = { layers: Layer[]; dimensions: { w: number; h: number }; base: string | null; focus: Frame | null; context: number };
 const handles: { id: FrameHandle; x: number; y: number; cursor: string }[] = [
   { id: "nw", x: 0, y: 0, cursor: "nwse-resize" }, { id: "n", x: 0.5, y: 0, cursor: "ns-resize" }, { id: "ne", x: 1, y: 0, cursor: "nesw-resize" },
   { id: "w", x: 0, y: 0.5, cursor: "ew-resize" }, { id: "e", x: 1, y: 0.5, cursor: "ew-resize" },
@@ -48,8 +49,11 @@ function EditorSession({ mode, source }: { mode: "draw" | "mask"; source: string
   const [initial] = useState(() => {
     const input = source && settings.imageSource?.dataUrl === source ? settings.imageSource : null;
     const size = input ? generationSize(input.width, input.height) : { width: settings.width, height: settings.height };
-    return { dimensions: { w: size.width, h: size.height }, output: { width: settings.width, height: settings.height }, hasInput: !!input };
+    const selection = mode === "mask" && input?.focused ? input.focusSelection : undefined;
+    return { dimensions: { w: size.width, h: size.height }, output: { width: settings.width, height: settings.height }, hasInput: !!input, selection };
   });
+  const [focus, setFocus] = useState<Frame | null>(initial.selection?.box ?? null);
+  const [context, setContext] = useState(initial.selection?.context ?? DEFAULT_CONTEXT);
   const [dimensions, setDimensions] = useState(initial.dimensions);
   const [base, setBase] = useState(source), [busy, setBusy] = useState(false);
   const [history, setHistory] = useState<Snapshot[]>([]), [future, setFuture] = useState<Snapshot[]>([]);
@@ -61,6 +65,9 @@ function EditorSession({ mode, source }: { mode: "draw" | "mask"; source: string
   const canvas = useRef<HTMLCanvasElement>(null);
   const gesture = useRef<{ x: number; y: number; before: ImageData; stroke?: HTMLCanvasElement } | null>(null), nextId = useRef(2), file = useRef<HTMLInputElement>(null);
   const { w, h } = dimensions;
+  const areas = focus && focusAreas(focus, context, w, h);
+  const emptyFocus = !!areas && (!areas.inner.width || !areas.inner.height);
+  const maskClip = areas && tool !== "frame" ? `inset(${areas.inner.y / h * 100}% ${(w - areas.inner.x - areas.inner.width) / w * 100}% ${(h - areas.inner.y - areas.inner.height) / h * 100}% ${areas.inner.x / w * 100}%)` : undefined;
   const { container: viewportContainer, zoom: viewportZoom, fit: viewportFit, scale: viewportScale, panning: viewportPanning, startPan: viewportStartPan, movePan: viewportMovePan, endPan: viewportEndPan, changeZoom: viewportChangeZoom, reset: viewportReset, style: viewportStyle } = useImageViewport(w, h);
   // Size is measured on screen; compensate the stroke and cursor together so
   // zooming in can paint finer details without enlarging the brush.
@@ -100,16 +107,26 @@ function EditorSession({ mode, source }: { mode: "draw" | "mask"; source: string
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
+      if (mode === "mask" && e.type === "keydown" && !e.ctrlKey && !e.metaKey && !e.altKey && !gesture.current &&
+        !(e.target instanceof HTMLInputElement && e.target.type !== "range") && !(e.target instanceof HTMLSelectElement)) {
+        const shortcut = e.key.toLowerCase();
+        if (shortcut === "s" || shortcut === "b" || shortcut === "e") {
+          e.preventDefault();
+          setTool(shortcut === "s" ? "focus" : shortcut === "b" ? "brush" : "eraser");
+          setFrame(null); setCursor(null);
+          return;
+        }
+      }
       if (e.code !== "Space" || e.target instanceof HTMLInputElement || e.target instanceof HTMLButtonElement) return;
       e.preventDefault(); setSpace(e.type === "keydown");
     };
     const blur = () => setSpace(false);
     window.addEventListener("keydown", key); window.addEventListener("keyup", key); window.addEventListener("blur", blur);
     return () => { window.removeEventListener("keydown", key); window.removeEventListener("keyup", key); window.removeEventListener("blur", blur); };
-  }, []);
+  }, [mode]);
 
   useEffect(() => {
-    if (mode !== "mask" || !settings.imageSource?.mask || settings.imageSource.dataUrl !== source) return;
+    if (mode !== "mask" || !settings.imageSource?.mask || settings.imageSource.dataUrl !== source || initial.selection?.filled) return;
     let cancelled = false;
     const img = new Image(); img.onload = () => {
       if (cancelled) return;
@@ -121,10 +138,14 @@ function EditorSession({ mode, source }: { mode: "draw" | "mask"; source: string
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const snapshot = (): Snapshot => ({ layers: layers.map(l => ({ ...l })), dimensions, base });
+  const snapshot = (): Snapshot => ({ layers: layers.map(l => ({ ...l })), dimensions, base, focus, context });
   const checkpoint = () => { setHistory(h => [...h.slice(-19), snapshot()]); setFuture([]); };
   const commit = () => { if (canvas.current) setLayers(ls => ls.map(l => l.id === active ? { ...l, url: canvas.current!.toDataURL("image/png") } : l)); };
-  const restore = (s: Snapshot) => { setLayers(s.layers); setDimensions(s.dimensions); setBase(s.base); setActive(s.layers.at(-1)!.id); setFrame(null); viewportReset(); };
+  const restore = (s: Snapshot) => { setLayers(s.layers); setDimensions(s.dimensions); setBase(s.base); setFocus(s.focus); setContext(s.context); setActive(s.layers.at(-1)!.id); setFrame(null); viewportReset(); };
+  const changeFocus = (next: Frame | null) => {
+    if (next?.x === focus?.x && next?.y === focus?.y && next?.width === focus?.width && next?.height === focus?.height) return;
+    checkpoint(); setFocus(next);
+  };
   const undo = () => { if (!history.length || busy || gesture.current) return; setFuture(f => [snapshot(), ...f]); restore(history[history.length - 1]); setHistory(history.slice(0, -1)); };
   const redo = () => { if (!future.length || busy || gesture.current) return; setHistory(h => [...h, snapshot()]); restore(future[0]); setFuture(future.slice(1)); };
   const point = (e: React.PointerEvent<HTMLCanvasElement>) => { const r = e.currentTarget.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width * w, y: (e.clientY - r.top) / r.height * h }; };
@@ -140,7 +161,7 @@ function EditorSession({ mode, source }: { mode: "draw" | "mask"; source: string
   };
   const down = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.button === 1 || (e.button === 0 && (tool === "hand" || space))) { e.preventDefault(); viewportStartPan(e); setCursor(null); return; }
-    if (e.button !== 0 || busy || tool === "frame" || !ready.current || !current.visible) return;
+    if (e.button !== 0 || busy || tool === "frame" || tool === "focus" || !ready.current || !current.visible) return;
     const ctx = e.currentTarget.getContext("2d")!, p = point(e); e.currentTarget.setPointerCapture(e.pointerId);
     if (tool === "picker") { const rgba = ctx.getImageData(Math.min(w-1,Math.max(0,p.x)), Math.min(h-1,Math.max(0,p.y)), 1, 1).data; setColor("#" + [...rgba].slice(0,3).map(n=>n.toString(16).padStart(2,"0")).join("")); return; }
     checkpoint(); style(ctx);
@@ -197,7 +218,7 @@ function EditorSession({ mode, source }: { mode: "draw" | "mask"; source: string
         result.data.set(frameMask(pixels.data, w, h, next)); ctx.putImageData(result, 0, 0);
         nextLayers = [{ id: nextId.current++, name: t("Mask"), url: mask.toDataURL("image/png"), visible: true, opacity: 1 }];
       } else nextLayers = await Promise.all(layers.map(async l => ({ ...l, url: l.url ? await translate(l.url) : "" })));
-      checkpoint(); setBase(nextBase); setDimensions({ w: next.width, h: next.height }); setLayers(nextLayers); setActive(nextLayers.at(-1)!.id); setFrame(null); viewportReset();
+      checkpoint(); setFocus(null); setBase(nextBase); setDimensions({ w: next.width, h: next.height }); setLayers(nextLayers); setActive(nextLayers.at(-1)!.id); setFrame(null); viewportReset();
     } catch (error) { toast.error(String(error)); }
     finally { setBusy(false); }
   };
@@ -217,19 +238,26 @@ function EditorSession({ mode, source }: { mode: "draw" | "mask"; source: string
     frameDrag.current = null; void applyFrame(next);
   };
   const save = async () => {
-    if (busy || gesture.current) return;
+    if (busy || gesture.current || emptyFocus) return;
     setBusy(true);
     try {
       const c = await composite();
       if (mode === "mask") {
         const ctx = c.getContext("2d")!, pixels = ctx.getImageData(0,0,w,h);
-        if (!pixels.data.some((v,i) => i % 4 === 3 && v > 0)) { toast.error(t("Draw a mask first.")); return; }
+        const focusSelection = focus && areas
+          ? { box: focus, context, filled: applyFocusMask(pixels.data, w, areas.inner) } : undefined;
+        if (!focusSelection && !pixels.data.some((v,i) => i % 4 === 3 && v > 0)) { toast.error(t("Draw a mask first.")); return; }
         pixels.data.set(opaqueMask(pixels.data)); ctx.putImageData(pixels,0,0);
         const input = document.createElement("canvas"); input.width = w; input.height = h;
         if (base) { const img = new Image(); img.src = base; await img.decode(); input.getContext("2d")!.drawImage(img, 0, 0, w, h); }
         const output = initial.hasInput && w === initial.dimensions.w && h === initial.dimensions.h ? initial.output : { width: w, height: h };
         const dataUrl = await preserveCanvasMetadata(input.toDataURL("image/png"), source, base !== source || w !== initial.dimensions.w || h !== initial.dimensions.h);
-        patch({ ...output, imageSource: { dataUrl, width:w, height:h, mask:c.toDataURL("image/png"), focusedRegion:focusedCrop(pixels.data,w,h) ?? undefined, mode:"infill", strength:settings.imageSource?.strength ?? 0.7, noise:0, inpaintStrength:settings.imageSource?.inpaintStrength ?? 1, focused: settings.imageSource?.focused ?? false } });
+        patch({ ...output, imageSource: {
+          dataUrl, width:w, height:h, mask:c.toDataURL("image/png"), mode:"infill",
+          focusedRegion: areas?.crop ?? focusedCrop(pixels.data,w,h) ?? undefined, focusSelection,
+          focused: !!focusSelection || (initial.hasInput && !initial.selection && !!settings.imageSource?.focused),
+          strength:settings.imageSource?.strength ?? 0.7, noise:0, inpaintStrength:settings.imageSource?.inpaintStrength ?? 1,
+        } });
       } else {
         const dataUrl = await preserveCanvasMetadata(c.toDataURL("image/png"), source);
         patch({ width:w,height:h,imageSource:{ dataUrl,width:w,height:h,mode:"img2img",strength:settings.imageSource?.strength ?? 0.7,noise:settings.imageSource?.noise ?? 0,inpaintStrength:1 } });
@@ -239,10 +267,15 @@ function EditorSession({ mode, source }: { mode: "draw" | "mask"; source: string
     finally { setBusy(false); }
   };
   const download = async () => {
-    if (busy) return;
+    if (busy || gesture.current || emptyFocus) return;
     setBusy(true);
     try {
       const c = await composite();
+      if (areas) {
+        const ctx = c.getContext("2d")!, pixels = ctx.getImageData(0, 0, w, h);
+        applyFocusMask(pixels.data, w, areas.inner);
+        ctx.putImageData(pixels, 0, 0);
+      }
       const url = c.toDataURL("image/png");
       downloadDataUrl(mode === "draw" ? await preserveCanvasMetadata(url, source) : url, "canvas.png");
     } catch (error) { toast.error(error instanceof Error ? error.message : String(error)); }
@@ -253,19 +286,34 @@ function EditorSession({ mode, source }: { mode: "draw" | "mask"; source: string
   };
   const add = () => { checkpoint();const id=nextId.current++;setLayers(ls=>[...ls,{id,name:`${t("Layer")} ${id}`,url:"",visible:true,opacity:1}]);setActive(id); };
 
-  return <div ref={panel} tabIndex={-1} role="dialog" aria-modal="true" aria-label={t(mode === "mask" ? "Draw mask" : "Image editor")} className="fixed inset-0 z-[100] flex flex-col bg-bg text-fg" onKeyDown={e=>{if(e.key === "Escape"){e.stopPropagation();setUI({imageEditor:null});}if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="z"&&!(e.target instanceof HTMLInputElement)){e.preventDefault();if(e.shiftKey)redo();else undo();}}}>
+  return <div ref={panel} tabIndex={-1} role="dialog" aria-modal="true" aria-label={t(mode === "mask" ? "Draw mask" : "Image editor")} className="fixed inset-0 z-[100] flex flex-col bg-bg text-fg" onKeyDown={e=>{
+    if(e.key === "Escape"){e.stopPropagation();setUI({imageEditor:null});}if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="z"&&!(e.target instanceof HTMLInputElement)){e.preventDefault();if(e.shiftKey)redo();else undo();}}}>
     <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 p-3">
       <div className="flex flex-wrap items-center gap-3 rounded border border-border-soft bg-surface p-2">
         <span className="text-xs font-semibold">{t(mode === "mask" ? "Draw mask" : "Draw")}</span>
         {mode === "draw" && <input type="color" aria-label={t("Brush color")} value={color} onChange={e=>setColor(e.target.value)} className="h-8 w-12 bg-transparent" />}
-        <label className="text-xs">{t("Pen size")} <input type="number" min={1} max={300} value={size} onChange={e=>setSize(Math.max(1,Math.min(300,Number(e.target.value))))} className="w-12 bg-bg px-1" /><input type="range" min={1} max={300} value={size} onChange={e=>setSize(Number(e.target.value))} aria-label={t("Pen size")} className="mt-2 block w-32 accent-accent" /></label>
+        {tool === "focus" ? <label className="text-xs">{t("Minimum context area")} <span className="tabular-nums">{context} px</span>
+          <input type="range" aria-label={t("Minimum context area")} min={0} max={96} step={8} value={context}
+            onPointerDown={checkpoint} onKeyDown={e => { if (e.key.startsWith("Arrow") || ["Home","End"].includes(e.key)) checkpoint(); }}
+            onChange={e => {
+              const value = Number(e.target.value); setContext(value);
+              if (focus) setFocus(moveFocus(focus, { x: 0, y: 0 }, w, h, value));
+            }} className="mt-2 block w-36 accent-accent" />
+        </label> : <label className="text-xs">{t("Pen size")} <input type="number" min={1} max={300} value={size} onChange={e=>setSize(Math.max(1,Math.min(300,Number(e.target.value))))} className="w-12 bg-bg px-1" /><input type="range" min={1} max={300} value={size} onChange={e=>setSize(Number(e.target.value))} aria-label={t("Pen size")} className="mt-2 block w-32 accent-accent" /></label>}
         <label className="text-xs">{opacityLabel} <span className="tabular-nums">{opacity}%</span><input type="range" min={mode === "mask" ? 0 : 1} max={100} step={1} value={opacity} onChange={e=>(mode === "mask" ? setMaskDisplayOpacity : setBrushOpacity)(Number(e.target.value))} aria-label={opacityLabel} aria-valuetext={`${opacity}%`} className="mt-2 block w-32 accent-accent" /></label>
-        <label className="text-xs">{t("Brush shape")} <select aria-label={t("Brush shape")} value={brushShape} onChange={e=>setBrushShape(e.target.value as typeof brushShape)} className="ml-1 rounded border border-border-soft bg-bg px-1 py-1">
+        {tool !== "focus" && <label className="text-xs">{t("Brush shape")} <select aria-label={t("Brush shape")} value={brushShape} onChange={e=>setBrushShape(e.target.value as typeof brushShape)} className="ml-1 rounded border border-border-soft bg-bg px-1 py-1">
           <option value="round">{t("Round brush")}</option><option value="soft">{t("Soft round brush")}</option><option value="square">{t("Square brush")}</option>
-        </select></label>
+        </select></label>}
       </div>
-      <div className="flex items-center gap-1"><IconButton label={t("Download canvas")} disabled={busy} onClick={()=>void download()}><Download /></IconButton><Button disabled={busy} onClick={()=>void save()}>{t("Save and close")}</Button><IconButton label={t("Close editor")} onClick={()=>setUI({imageEditor:null})}><X /></IconButton></div>
+      <div className="flex items-center gap-1"><IconButton label={t("Download canvas")} disabled={busy || emptyFocus} onClick={()=>void download()}><Download /></IconButton><Button disabled={busy || emptyFocus} onClick={()=>void save()}>{t("Save and close")}</Button><IconButton label={t("Close editor")} onClick={()=>setUI({imageEditor:null})}><X /></IconButton></div>
     </header>
+    {(tool === "focus" || (focus && tool !== "frame")) && <div className="flex shrink-0 flex-wrap items-center justify-center gap-x-3 gap-y-1 px-3 pb-2 text-xs">
+      <span className="font-semibold">{t("Focused inpainting")}</span>
+      {areas && <span className="tabular-nums">{areas.crop.width} × {areas.crop.height} px</span>}
+      {emptyFocus ? <span role="alert" className="text-red-400">{t("Enlarge the box or reduce the context area.")}</span>
+        : <span className="text-muted">{!focus ? t("Drag a box around the detail to inpaint.") : t("Red is context. Paint inside the dashed line or leave it empty to inpaint the entire interior.")}</span>}
+      {focus && <button type="button" className="text-accent hover:underline" onClick={()=>{changeFocus(null);setTool("brush");}}>{t("Clear selection")}</button>}
+    </div>}
     {tool === "frame" && <div className="flex shrink-0 flex-wrap items-center justify-center gap-3 px-3 pb-3 text-xs">
       <span>{t("Canvas size")}</span>
       {(["width", "height"] as const).map(key=><label key={key}>{t(key === "width" ? "Width" : "Height")} <input type="number" min={64} max={MAX_GENERATION_DIMENSION} step={64} aria-label={t(key === "width" ? "Canvas width" : "Canvas height")}
@@ -280,9 +328,12 @@ function EditorSession({ mode, source }: { mode: "draw" | "mask"; source: string
         onPointerDown={e => { if (e.target === e.currentTarget && (e.button === 1 || tool === "hand" || space)) { e.preventDefault(); viewportStartPan(e); } }} onPointerMove={e => { if (e.target === e.currentTarget) viewportMovePan(e); }} onPointerUp={viewportEndPan} onPointerCancel={viewportEndPan}>
         <div className="checkerboard absolute" style={viewportStyle}>
           {mode === "mask" && base && <img src={base} alt="" className="pointer-events-none absolute inset-0 h-full w-full" />}
-          {layers.map(layer=>layer.id===active ? <canvas key={layer.id} ref={canvas} width={w} height={h} aria-label={t("Drawing canvas")} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onPointerLeave={()=>setCursor(null)} className="absolute inset-0 h-full w-full touch-none" style={{opacity:layer.visible?layer.opacity*overlayOpacity:0,zIndex:layers.indexOf(layer)+1,cursor:tool==="hand"||space?viewportPanning?"grabbing":"grab":tool==="brush"||tool==="eraser"?"none":"crosshair"}} /> : layer.visible&&layer.url ? <img key={layer.id} src={layer.url} alt="" className="pointer-events-none absolute inset-0 h-full w-full" style={{opacity:layer.opacity*overlayOpacity,zIndex:layers.indexOf(layer)+1}} /> : null)}
+          {layers.map(layer=>layer.id===active ? <canvas key={layer.id} ref={canvas} width={w} height={h} aria-label={t("Drawing canvas")} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onPointerLeave={()=>setCursor(null)} className="absolute inset-0 h-full w-full touch-none" style={{clipPath:maskClip,opacity:layer.visible?layer.opacity*overlayOpacity:0,zIndex:layers.indexOf(layer)+1,cursor:tool==="hand"||space?viewportPanning?"grabbing":"grab":tool==="brush"||tool==="eraser"?"none":"crosshair"}} /> : layer.visible&&layer.url ? <img key={layer.id} src={layer.url} alt="" className="pointer-events-none absolute inset-0 h-full w-full" style={{clipPath:maskClip,opacity:layer.opacity*overlayOpacity,zIndex:layers.indexOf(layer)+1}} /> : null)}
+          {mode === "mask" && tool !== "frame" && (tool === "focus" || focus) &&
+            <FocusOverlay width={w} height={h} scale={viewportScale} active={tool === "focus" && !space && !busy}
+              box={focus} context={context} onChange={changeFocus} />}
           {cursor && !space && !viewportPanning && (tool === "brush" || tool === "eraser") && <div aria-hidden data-brush-outline className="pointer-events-none absolute z-40 border border-white shadow-[0_0_0_1px_#222]" style={{ left: cursor.x / w * 100 + "%", top: cursor.y / h * 100 + "%", width: brushSize / w * 100 + "%", height: brushSize / h * 100 + "%", transform: "translate(-50%, -50%)", borderRadius: square ? 0 : "50%", borderWidth: 1 / viewportZoom }} />}
-          {(mode === "mask" || tool === "frame") && <div className="pointer-events-none absolute z-50 border-2 border-accent" style={{ left: (frame?.x ?? 0) / w * 100 + "%", top: (frame?.y ?? 0) / h * 100 + "%", width: (frame?.width ?? w) / w * 100 + "%", height: (frame?.height ?? h) / h * 100 + "%", borderWidth: 1 / viewportZoom }}>
+          {((mode === "mask" && tool !== "focus" && !focus) || tool === "frame") && <div className="pointer-events-none absolute z-50 border-2 border-accent" style={{ left: (frame?.x ?? 0) / w * 100 + "%", top: (frame?.y ?? 0) / h * 100 + "%", width: (frame?.width ?? w) / w * 100 + "%", height: (frame?.height ?? h) / h * 100 + "%", borderWidth: 1 / viewportZoom }}>
             {frame && <span className="absolute bottom-full left-0 whitespace-nowrap bg-bg px-2 py-1 text-xs" style={{ transformOrigin: "bottom left", transform: `scale(${1 / viewportZoom})` }}>{frame.width} × {frame.height}</span>}
             {handles.map(handle => <button key={handle.id} type="button" aria-label={t("Resize canvas {0}", handle.id)} title={t("Drag inward to crop, outward to expand")}
               onPointerDown={e=>frameDown(e,handle.id)} onPointerMove={frameMove} onPointerUp={frameUp} onPointerCancel={()=>{frameDrag.current=null;setFrame(null);}}
@@ -304,6 +355,9 @@ function EditorSession({ mode, source }: { mode: "draw" | "mask"; source: string
     </div>
     <footer className="flex shrink-0 flex-wrap items-center justify-center gap-1 border-t border-border-soft bg-surface p-2">
       {tools.filter(tool=>mode!=="mask"||!["picker","ellipse","rectangle","line"].includes(tool.id)).map(({id,name,icon:Icon})=><IconButton key={id} label={t(name)} aria-pressed={tool===id} className={tool===id?"bg-surface-3 text-accent":""} onClick={()=>setTool(id)}><Icon/></IconButton>)}
+      {mode === "mask" && <IconButton label={t("Focused inpainting")} title={t("Focused inpainting") + " (S)"} aria-pressed={tool === "focus"}
+        className={tool === "focus" ? "bg-surface-3 text-accent" : focus ? "text-accent" : ""}
+        onClick={() => { setTool("focus"); setFrame(null); setCursor(null); }}><Scan /></IconButton>}
       <IconButton label={t("Pan canvas")} aria-pressed={tool==="hand"} className={tool==="hand"?"bg-surface-3 text-accent":""} onClick={()=>{setTool("hand");setCursor(null);}}><Hand /></IconButton>
       <IconButton label={t("Crop / expand canvas")} aria-pressed={tool==="frame"} className={tool==="frame"?"bg-surface-3 text-accent":""} onClick={()=>{setTool("frame");setCursor(null);}}><Crop /></IconButton>
       <span className="mx-2 h-6 border-l border-border"/>

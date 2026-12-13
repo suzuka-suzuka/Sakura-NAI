@@ -1,6 +1,7 @@
 import type { GenerationSettings } from "./types";
 import { snapGenerationDimension } from "./dimensions";
 import { focusedCrop, type Frame } from "../editor-geometry";
+import { focusAreas } from "../focus-selection";
 import { prepareInpainting } from "./image-input";
 import { compositeInpainting } from "./inpainting-composite";
 import { throwIfAborted } from "./abort";
@@ -72,12 +73,17 @@ export async function prepareFocusedInpainting(s: GenerationSettings, signal?: A
   throwIfAborted(signal);
   const crop = source.focusedRegion;
   if (!source.mask || !crop) throw new Error("Draw an inpainting mask first");
+  const selection = source.focusSelection;
+  const inner = selection
+    ? focusAreas(selection.box, selection.context, source.width, source.height).inner
+    : crop;
   const [original, maskImage] = await Promise.all([decode(source.dataUrl, signal), decode(source.mask, signal)]);
   const mask = canvas(source.width, source.height);
   mask.ctx.drawImage(maskImage, 0, 0, source.width, source.height);
   const maskPixels = mask.ctx.getImageData(0, 0, source.width, source.height);
   const input = canvas(s.width, s.height), inputMask = canvas(s.width, s.height);
   input.ctx.drawImage(original, crop.x, crop.y, crop.width, crop.height, 0, 0, s.width, s.height);
+  if (selection) inputMask.ctx.imageSmoothingEnabled = false;
   inputMask.ctx.drawImage(mask.c, crop.x, crop.y, crop.width, crop.height, 0, 0, s.width, s.height);
   const prepared: GenerationSettings = {
     ...s, characters: charactersInFocusedRegion(s.characters, source, crop),
@@ -104,7 +110,8 @@ export async function prepareFocusedInpainting(s: GenerationSettings, signal?: A
     const result = canvas(source.width, source.height);
     result.ctx.drawImage(sourceCanvas.c, 0, 0);
     replacement.data.set(compositeInpainting(cropBase.data, replacement.data, blendPixels.data));
-    result.ctx.putImageData(replacement, crop.x, crop.y);
+    // The minimum context area is input only, even when the soft mask extends into it.
+    result.ctx.putImageData(replacement, crop.x, crop.y, inner.x - crop.x, inner.y - crop.y, inner.width, inner.height);
     return result.c.toDataURL("image/png");
   };
   throwIfAborted(signal);

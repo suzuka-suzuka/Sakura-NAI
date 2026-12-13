@@ -27,6 +27,8 @@ export type ImageSource = {
   /** Generate only the mask's surrounding crop and composite it back into the source. */
   focused?: boolean;
   focusedRegion?: Frame;
+  /** Manual focus box before clipping to the image. Absent on automatic crops. */
+  focusSelection?: { box: Frame; context: number; filled: boolean };
   tool?: "enhance" | "variations";
   /** V5 Enhance Max: source-size request, expanded output and billing canvas. */
   upscaledEnhance?: boolean;
