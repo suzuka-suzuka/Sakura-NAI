@@ -93,7 +93,7 @@ export const DEFAULT_SETTINGS: GenerationSettings = {
   promptMode: "anime",
   width: 832,
   height: 1216,
-  steps: 28,
+  steps: 23,
   seed: -1,
   sampler: Sampler.EULER_ANC,
   scale: 5,

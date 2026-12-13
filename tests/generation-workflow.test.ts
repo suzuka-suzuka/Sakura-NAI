@@ -18,7 +18,7 @@ import { activeGenerationSettings, imageToolSettings, imageToolOutputSize } from
 
 const opus: AccountInfo = { tier: 3, active: true, anlas: 1000, usage: { percent: 30, isNegative: false } };
 const cfg = { host: "https://example.invalid", token: "not-a-real-token", maxRetries: 0, baseDelay: 0 };
-const settings = (patch: Partial<GenerationSettings> = {}): GenerationSettings => ({ ...DEFAULT_SETTINGS, model: V5_FULL, prompt: "cat", ...patch });
+const settings = (patch: Partial<GenerationSettings> = {}): GenerationSettings => ({ ...DEFAULT_SETTINGS, model: V5_FULL, steps: 28, prompt: "cat", ...patch });
 const image = new Image(new Uint8Array([137,80,78,71,13,10,26,10]));
 const oldImage: GalleryImage = { id: 100, batchId: 50, batchIndex: 0, batchSize: 1, dataUrl: "data:image/png;base64,old", filename: "old.png", seed: 1, settings: settings({ prompt: "old prompt" }), timestamp: new Date().toISOString() };
 beforeEach(() => {

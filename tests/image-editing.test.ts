@@ -57,7 +57,7 @@ test("enhancement follows the current sidebar recipe and keeps its own source, s
 });
 test("official magnitude values, ordinary enhancement and Max use their actual billed canvas", () => {
   assert.deepEqual(ENHANCE_LEVELS.map(s => [s.strength, s.noise]), [[0.2,0],[0.4,0],[0.5,0],[0.6,0],[0.7,0.1]]);
-  const selected = { dataUrl: source.dataUrl, settings: DEFAULT_SETTINGS };
+  const selected = { dataUrl: source.dataUrl, settings: { ...DEFAULT_SETTINGS, steps: 28 } };
   const opus = { tier: 3, active: true, anlas: 1000, usage: { percent: 50, isNegative: false } };
   const prices = [1, 1.5, "max"].map(factor => {
     const s = imageToolSettings(selected, "enhance", { factor: factor as 1 | 1.5 | "max", strength: 0.2 });
@@ -94,7 +94,7 @@ test("enhancement tags stay outside manual rendered text and are not duplicated"
   const prompt=enhancePrompt("cat"); assert.equal(enhancePrompt(prompt),prompt);
 });
 test("image toolbar prices and submitted variations use the selected image and the same parameters", () => {
-  const selected = { dataUrl: source.dataUrl, settings: { ...DEFAULT_SETTINGS, prompt: "selected prompt", seed: 19 } };
+  const selected = { dataUrl: source.dataUrl, settings: { ...DEFAULT_SETTINGS, steps: 28, prompt: "selected prompt", seed: 19 } };
   const variants = imageToolSettings(selected, "variations", { factor: 2, strength: 0.51, noise: 0.2 });
   const account = { tier: 3, active: true, anlas: 1000, usage: { percent: 50, isNegative: false } };
   assert.equal(estimateCost(variants, account).total, 32);
@@ -177,8 +177,8 @@ test("inpainting uses matching canvas/mask, dedicated model, and rejects incompl
   assert.throws(()=>buildPayload({...DEFAULT_SETTINGS,imageSource:{...imageSource,mask:undefined}},0),/mask/);
   const resized = buildPayload({...DEFAULT_SETTINGS,width:1024,height:1024,imageSource},0);
   assert.deepEqual([resized.parameters.width,resized.parameters.height],[1024,1024]);
-  assert.equal(estimateCost({...DEFAULT_SETTINGS,width:1024,height:1024,imageSource},null).total,30);
-  assert.equal(estimateCost({...DEFAULT_SETTINGS,width:1536,height:1536,imageSource},null).total,68);
+  assert.equal(estimateCost({...DEFAULT_SETTINGS, steps: 28,width:1024,height:1024,imageSource},null).total,30);
+  assert.equal(estimateCost({...DEFAULT_SETTINGS, steps: 28,width:1536,height:1536,imageSource},null).total,68);
   assert.throws(()=>buildPayload({...DEFAULT_SETTINGS,imageSource:{...source,strength:NaN}},0),/strength/);
 });
 
@@ -331,10 +331,10 @@ test("canceling image preparation rejects before decoding or making a paid reque
   await assert.rejects(prepareImageInput({...DEFAULT_SETTINGS,imageSource:{...source,mode:"infill",mask:"test"}},controller.signal),{name:"AbortError"});
 });
 test("image strength is applied after rounded step cost, and inpainting never charges dormant references", () => {
-  assert.equal(estimateCost({...DEFAULT_SETTINGS,imageSource:source},null).total,21);
-  assert.equal(estimateCost({...DEFAULT_SETTINGS,imageSource:{...source,strength:0.51}},null).total,16);
+  assert.equal(estimateCost({...DEFAULT_SETTINGS, steps: 28,imageSource:source},null).total,21);
+  assert.equal(estimateCost({...DEFAULT_SETTINGS, steps: 28,imageSource:{...source,strength:0.51}},null).total,16);
   const imageSource={...source,mode:"infill" as const,mask:"test",inpaintStrength:0.5};
-  const s={...DEFAULT_SETTINGS,model:Model.V4_5,imageSource,vibe:Array(8).fill({base64:"a",preview:"",strength:1,informationExtracted:1})};
+  const s={...DEFAULT_SETTINGS, steps: 28,model:Model.V4_5,imageSource,vibe:Array(8).fill({base64:"a",preview:"",strength:1,informationExtracted:1})};
   assert.equal(estimateCost(s,null,8).total,10);
   assert.equal(new NaiClient({host:"https://example.invalid",token:"test",maxRetries:0,baseDelay:0}).uncachedVibes(s),0);
 });
