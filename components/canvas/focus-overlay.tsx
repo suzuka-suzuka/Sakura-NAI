@@ -1,12 +1,13 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useImperativeHandle, useRef, useState } from "react";
 import type { Frame, Point } from "@/lib/editor-geometry";
 import { focusAreas, moveFocus, selectFocus } from "@/lib/focus-selection";
 import { translateUI as t } from "@/lib/i18n";
 
 type Drag = { pointer: number; start: Point; moving: boolean };
 type Props = {
+  ref?: React.Ref<{ cancel: () => void }>;
   width: number; height: number; scale: number; active: boolean;
   box: Frame | null; context: number;
   onChange: (box: Frame | null) => void;
@@ -14,9 +15,11 @@ type Props = {
 
 const path = (r: Frame) => `M${r.x} ${r.y}h${r.width}v${r.height}h${-r.width}Z`;
 
-export function FocusOverlay({ width, height, scale, active, box, context, onChange }: Props) {
+export function FocusOverlay({ ref, width, height, scale, active, box, context, onChange }: Props) {
   const drag = useRef<Drag | null>(null);
   const [draft, setDraft] = useState<Frame | null>();
+  const cancel = () => { drag.current = null; setDraft(undefined); };
+  useImperativeHandle(ref, () => ({ cancel }));
   const selection = draft === undefined ? box : draft;
   const areas = selection && focusAreas(selection, context, width, height);
   const radius = 6 / (scale || 1);
@@ -54,7 +57,7 @@ export function FocusOverlay({ width, height, scale, active, box, context, onCha
     className="absolute inset-0 z-40 h-full w-full touch-none"
     style={{ pointerEvents: active ? "auto" : "none", cursor: "crosshair" }}
     onPointerDown={down} onPointerMove={e => update(e, false)} onPointerUp={e => update(e, true)}
-    onLostPointerCapture={() => { drag.current = null; setDraft(undefined); }}>
+    onLostPointerCapture={cancel}>
     {areas && <>
       <path fill="rgba(0,0,0,.4)" fillRule="evenodd" d={path({ x: 0, y: 0, width, height }) + path(areas.crop)} />
       <path fill="rgba(239,68,68,.32)" fillRule="evenodd" d={path(areas.crop) + path(areas.inner)} />

@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button";
 import { floodFill, opaqueMask } from "@/lib/canvas-tools";
 import { cn } from "@/lib/utils";
 import { useImageViewport } from "@/lib/use-image-viewport";
-import { focusedCrop, resizeFrame, frameMask, type Frame, type FrameHandle } from "@/lib/editor-geometry";
+import { focusedCrop, resizeFrame, frameMask, type Frame, type FrameHandle, type Point } from "@/lib/editor-geometry";
 import { generationSize } from "@/lib/nai/models";
 import { isGenerationSize, MAX_GENERATION_DIMENSION, snapGenerationDimension } from "@/lib/nai/dimensions";
 import { useFocusTrap } from "@/lib/use-overlay";
@@ -20,6 +20,8 @@ import { preserveCanvasMetadata } from "@/lib/nai/png-metadata";
 import { downloadDataUrl } from "@/lib/image-actions";
 
 type Tool = "brush" | "eraser" | "fill" | "rectangle" | "ellipse" | "line" | "picker" | "hand" | "frame" | "focus";
+type Stroke = Point & { before: ImageData; stroke?: HTMLCanvasElement };
+type Tap = Point & { action: "fill" | "picker" };
 type Layer = { id: number; name: string; url: string; visible: boolean; opacity: number };
 type Snapshot = { layers: Layer[]; dimensions: { w: number; h: number }; base: string | null; focus: Frame | null; context: number };
 const handles: { id: FrameHandle; x: number; y: number; cursor: string }[] = [
@@ -59,16 +61,28 @@ function EditorSession({ mode, source }: { mode: "draw" | "mask"; source: string
   const [history, setHistory] = useState<Snapshot[]>([]), [future, setFuture] = useState<Snapshot[]>([]);
   const [cursor, setCursor] = useState<{ x: number; y: number } | null>(null), [space, setSpace] = useState(false);
   const [frame, setFrame] = useState<Frame | null>(null);
-  const frameDrag = useRef<{ handle: FrameHandle; x: number; y: number; frame: Frame; scale: number } | null>(null);
+  const frameDrag = useRef<{ handle: FrameHandle; x: number; y: number; frame: Frame; previous: Frame | null; scale: number } | null>(null);
+  const focusOverlay = useRef<{ cancel: () => void }>(null);
   const ready = useRef(false);
   const panel = useFocusTrap<HTMLDivElement>(true);
   const canvas = useRef<HTMLCanvasElement>(null);
-  const gesture = useRef<{ x: number; y: number; before: ImageData; stroke?: HTMLCanvasElement } | null>(null), nextId = useRef(2), file = useRef<HTMLInputElement>(null);
+  const gesture = useRef<Stroke | Tap | null>(null), nextId = useRef(2), file = useRef<HTMLInputElement>(null);
   const { w, h } = dimensions;
   const areas = focus && focusAreas(focus, context, w, h);
   const emptyFocus = !!areas && (!areas.inner.width || !areas.inner.height);
   const maskClip = areas && tool !== "frame" ? `inset(${areas.inner.y / h * 100}% ${(w - areas.inner.x - areas.inner.width) / w * 100}% ${(h - areas.inner.y - areas.inner.height) / h * 100}% ${areas.inner.x / w * 100}%)` : undefined;
-  const { container: viewportContainer, zoom: viewportZoom, fit: viewportFit, scale: viewportScale, panning: viewportPanning, startPan: viewportStartPan, movePan: viewportMovePan, endPan: viewportEndPan, changeZoom: viewportChangeZoom, reset: viewportReset, style: viewportStyle } = useImageViewport(w, h);
+  const cancelTool = () => {
+    const g = gesture.current;
+    if (g && "before" in g) canvas.current?.getContext("2d")?.putImageData(g.before, 0, 0);
+    gesture.current = null;
+    if (frameDrag.current) {
+      setFrame(frameDrag.current.previous);
+      frameDrag.current = null;
+    }
+    focusOverlay.current?.cancel();
+    setCursor(null);
+  };
+  const { container: viewportContainer, zoom: viewportZoom, fit: viewportFit, scale: viewportScale, panning: viewportPanning, startPan: viewportStartPan, movePan: viewportMovePan, endPan: viewportEndPan, changeZoom: viewportChangeZoom, reset: viewportReset, style: viewportStyle, touchHandlers } = useImageViewport(w, h, cancelTool);
   // Size is measured on screen; compensate the stroke and cursor together so
   // zooming in can paint finer details without enlarging the brush.
   const brushSize = size / (viewportScale || 1);
@@ -150,7 +164,7 @@ function EditorSession({ mode, source }: { mode: "draw" | "mask"; source: string
   const redo = () => { if (!future.length || busy || gesture.current) return; setHistory(h => [...h, snapshot()]); restore(future[0]); setFuture(future.slice(1)); };
   const point = (e: React.PointerEvent<HTMLCanvasElement>) => { const r = e.currentTarget.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width * w, y: (e.clientY - r.top) / r.height * h }; };
   const style = (ctx: CanvasRenderingContext2D) => { ctx.lineWidth = brushSize; ctx.lineCap = square ? "square" : "round"; ctx.lineJoin = "round"; ctx.strokeStyle = ctx.fillStyle = mode === "mask" ? "#ff46a0" : color; ctx.globalCompositeOperation = tool === "eraser" ? "destination-out" : "source-over"; };
-  const renderStroke = (ctx: CanvasRenderingContext2D, g: NonNullable<typeof gesture.current>) => {
+  const renderStroke = (ctx: CanvasRenderingContext2D, g: Stroke) => {
     const stroke = g.stroke!, strokeCtx = stroke.getContext("2d")!;
     strokeCtx.clearRect(0, 0, w, h); strokeCtx.stroke();
     // Composite the whole stroke once; repeated pointer events must not harden its soft edge.
@@ -159,13 +173,29 @@ function EditorSession({ mode, source }: { mode: "draw" | "mask"; source: string
     ctx.filter = brushShape === "soft" ? `blur(${brushSize * 0.15}px)` : "none";
     ctx.drawImage(stroke, 0, 0); ctx.restore();
   };
+  const applyTap = (ctx: CanvasRenderingContext2D, p: Tap) => {
+    if (p.action === "picker") {
+      const rgba = ctx.getImageData(Math.min(w-1,Math.max(0,p.x)), Math.min(h-1,Math.max(0,p.y)), 1, 1).data;
+      setColor("#" + [...rgba].slice(0,3).map(n=>n.toString(16).padStart(2,"0")).join(""));
+      return;
+    }
+    checkpoint();
+    const data = ctx.getImageData(0, 0, w, h), hex = mode === "mask" ? "#ff46a0" : color;
+    floodFill(data.data, w, h, p.x, p.y, [parseInt(hex.slice(1,3),16), parseInt(hex.slice(3,5),16), parseInt(hex.slice(5,7),16),255]);
+    ctx.putImageData(data,0,0);
+    commit();
+  };
   const down = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.button === 1 || (e.button === 0 && (tool === "hand" || space))) { e.preventDefault(); viewportStartPan(e); setCursor(null); return; }
     if (e.button !== 0 || busy || tool === "frame" || tool === "focus" || !ready.current || !current.visible) return;
     const ctx = e.currentTarget.getContext("2d")!, p = point(e); e.currentTarget.setPointerCapture(e.pointerId);
-    if (tool === "picker") { const rgba = ctx.getImageData(Math.min(w-1,Math.max(0,p.x)), Math.min(h-1,Math.max(0,p.y)), 1, 1).data; setColor("#" + [...rgba].slice(0,3).map(n=>n.toString(16).padStart(2,"0")).join("")); return; }
-    checkpoint(); style(ctx);
-    if (tool === "fill") { const data = ctx.getImageData(0, 0, w, h); const hex = mode === "mask" ? "#ff46a0" : color; floodFill(data.data, w, h, p.x, p.y, [parseInt(hex.slice(1,3),16), parseInt(hex.slice(3,5),16), parseInt(hex.slice(5,7),16),255]); ctx.putImageData(data,0,0); commit(); return; }
+    if (tool === "picker" || tool === "fill") {
+      const tap: Tap = { ...p, action: tool };
+      if (e.pointerType === "touch") gesture.current = tap;
+      else applyTap(ctx, tap);
+      return;
+    }
+    style(ctx);
     gesture.current = { ...p, before: ctx.getImageData(0,0,w,h) }; ctx.beginPath(); ctx.moveTo(p.x,p.y);
     if (tool === "brush" || tool === "eraser") {
       const stroke = document.createElement("canvas"); stroke.width = w; stroke.height = h;
@@ -177,8 +207,8 @@ function EditorSession({ mode, source }: { mode: "draw" | "mask"; source: string
   const move = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (viewportMovePan(e)) { setCursor(null); return; }
     const position = point(e); setCursor(position);
-    if (!gesture.current) return;
-    const ctx = e.currentTarget.getContext("2d")!, p = point(e), g = gesture.current; style(ctx);
+    if (!gesture.current || "action" in gesture.current) return;
+    const ctx = e.currentTarget.getContext("2d")!, p = position, g = gesture.current; style(ctx);
     if (g.stroke) {
       if (p.x === g.x && p.y === g.y) return;
       g.stroke.getContext("2d")!.lineTo(p.x,p.y); g.x = p.x; g.y = p.y;
@@ -190,7 +220,16 @@ function EditorSession({ mode, source }: { mode: "draw" | "mask"; source: string
     if (tool === "ellipse") ctx.ellipse((g.x+p.x)/2,(g.y+p.y)/2,Math.abs(p.x-g.x)/2,Math.abs(p.y-g.y)/2,0,0,Math.PI*2);
     ctx.stroke();
   };
-  const up = () => { viewportEndPan(); if (gesture.current) { gesture.current = null; commit(); } };
+  const up = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    viewportEndPan();
+    const g = gesture.current;
+    if (!g) return;
+    gesture.current = null;
+    if ("action" in g) return applyTap(e.currentTarget.getContext("2d")!, g);
+    // The layer URL still holds the pre-stroke pixels. Only a finished edit changes history.
+    checkpoint();
+    commit();
+  };
 
   const composite = async () => {
     const c = document.createElement("canvas"); c.width = w; c.height = h; const ctx = c.getContext("2d")!;
@@ -225,7 +264,7 @@ function EditorSession({ mode, source }: { mode: "draw" | "mask"; source: string
   const frameDown = (e: React.PointerEvent, handle: FrameHandle) => {
     if (busy) return;
     e.preventDefault(); e.stopPropagation(); e.currentTarget.setPointerCapture(e.pointerId);
-    frameDrag.current = { handle, x: e.clientX, y: e.clientY, frame: frame ?? { x: 0, y: 0, width: w, height: h }, scale: viewportScale };
+    frameDrag.current = { handle, x: e.clientX, y: e.clientY, previous: frame, frame: frame ?? { x: 0, y: 0, width: w, height: h }, scale: viewportScale };
     setCursor(null);
   };
   const frameMove = (e: React.PointerEvent) => {
@@ -325,12 +364,13 @@ function EditorSession({ mode, source }: { mode: "draw" | "mask"; source: string
     </div>}
     <div className="flex min-h-0 flex-1 gap-3 px-3 pb-3">
       <div ref={viewportContainer} aria-label={t("Editor viewport")} className="relative min-h-0 min-w-0 flex-1 overflow-hidden rounded bg-surface-2 touch-none"
+        {...touchHandlers}
         onPointerDown={e => { if (e.target === e.currentTarget && (e.button === 1 || tool === "hand" || space)) { e.preventDefault(); viewportStartPan(e); } }} onPointerMove={e => { if (e.target === e.currentTarget) viewportMovePan(e); }} onPointerUp={viewportEndPan} onPointerCancel={viewportEndPan}>
         <div className="checkerboard absolute" style={viewportStyle}>
           {mode === "mask" && base && <img src={base} alt="" className="pointer-events-none absolute inset-0 h-full w-full" />}
           {layers.map(layer=>layer.id===active ? <canvas key={layer.id} ref={canvas} width={w} height={h} aria-label={t("Drawing canvas")} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onPointerLeave={()=>setCursor(null)} className="absolute inset-0 h-full w-full touch-none" style={{clipPath:maskClip,opacity:layer.visible?layer.opacity*overlayOpacity:0,zIndex:layers.indexOf(layer)+1,cursor:tool==="hand"||space?viewportPanning?"grabbing":"grab":tool==="brush"||tool==="eraser"?"none":"crosshair"}} /> : layer.visible&&layer.url ? <img key={layer.id} src={layer.url} alt="" className="pointer-events-none absolute inset-0 h-full w-full" style={{clipPath:maskClip,opacity:layer.opacity*overlayOpacity,zIndex:layers.indexOf(layer)+1}} /> : null)}
           {mode === "mask" && tool !== "frame" && (tool === "focus" || focus) &&
-            <FocusOverlay width={w} height={h} scale={viewportScale} active={tool === "focus" && !space && !busy}
+            <FocusOverlay ref={focusOverlay} width={w} height={h} scale={viewportScale} active={tool === "focus" && !space && !busy}
               box={focus} context={context} onChange={changeFocus} />}
           {cursor && !space && !viewportPanning && (tool === "brush" || tool === "eraser") && <div aria-hidden data-brush-outline className="pointer-events-none absolute z-40 border border-white shadow-[0_0_0_1px_#222]" style={{ left: cursor.x / w * 100 + "%", top: cursor.y / h * 100 + "%", width: brushSize / w * 100 + "%", height: brushSize / h * 100 + "%", transform: "translate(-50%, -50%)", borderRadius: square ? 0 : "50%", borderWidth: 1 / viewportZoom }} />}
           {((mode === "mask" && tool !== "focus" && !focus) || tool === "frame") && <div className="pointer-events-none absolute z-50 border-2 border-accent" style={{ left: (frame?.x ?? 0) / w * 100 + "%", top: (frame?.y ?? 0) / h * 100 + "%", width: (frame?.width ?? w) / w * 100 + "%", height: (frame?.height ?? h) / h * 100 + "%", borderWidth: 1 / viewportZoom }}>
