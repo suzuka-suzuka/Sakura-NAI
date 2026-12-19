@@ -79,12 +79,14 @@ export function ConnectModal({ connectionOptions }: { connectionOptions: Connect
 
   // Direct-to-NovelAI vs. a proxied host changes both the copy and where credentials travel.
   const isDirect = draft.source === "official";
-  const sakuraUnavailable = draft.source === "sakura" && !connectionOptions.sakuraUrl;
+  const isSakura = draft.source === "sakura";
+  const sakuraUnavailable = isSakura && !connectionOptions.sakuraUrl;
+  const showKeyHint = !rejected && (isDirect || isSakura);
 
   const submit = async () => {
     if (verifying || sakuraUnavailable) return;
     if (!token.trim()) {
-      toast.error(isDirect ? translateUI("Please enter your NovelAI API token") : draft.source === "sakura" ? translateUI("Please enter your Sakura key") : translateUI("Please enter your access key"));
+      toast.error(isDirect ? translateUI("Please enter your NovelAI API token") : isSakura ? translateUI("Please enter your Sakura key") : translateUI("Please enter your access key"));
       return;
     }
     setEdited(false);
@@ -121,7 +123,7 @@ export function ConnectModal({ connectionOptions }: { connectionOptions: Connect
           ) : isDirect ? (
             <>
               {translateUI(" Paste your NovelAI token to start. It's stored only in this browser and sent straight to NovelAI — never to us. ")}</>
-          ) : draft.source === "sakura" ? (
+          ) : isSakura ? (
             <>{translateUI("Paste your Sakura key to start. It's stored only in this browser and sent, along with your prompts, to the Sakura relay below.")}</>
           ) : (
             <>
@@ -155,19 +157,19 @@ export function ConnectModal({ connectionOptions }: { connectionOptions: Connect
           {!connectionOptions.sakuraUrl && <p className="mt-1 text-[12px] text-warn">{translateUI("Sakura connection is unavailable. Please contact the site owner.")}</p>}
         </div>
         <div>
-          <Label htmlFor="nai-token">{isDirect ? translateUI("NovelAI API token") : draft.source === "sakura" ? translateUI("Sakura key") : translateUI("Access key")}</Label>
+          <Label htmlFor="nai-token">{isDirect ? translateUI("NovelAI API token") : isSakura ? translateUI("Sakura key") : translateUI("Access key")}</Label>
           <div className="relative">
             <KeyRound className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" />
             <Input
               id="nai-token"
               type="password"
               autoComplete="off"
-              placeholder={isDirect ? "pst-..." : translateUI("your access key")}
+              placeholder={isDirect ? "pst-..." : isSakura ? "skr_..." : translateUI("your access key")}
               className="pl-9 font-[family-name:var(--font-mono)] text-[13px]"
               value={token}
               disabled={verifying}
               aria-invalid={rejected || undefined}
-              aria-describedby={error ? "nai-token-error" : undefined}
+              aria-describedby={error ? "nai-token-error" : showKeyHint ? "nai-token-hint" : undefined}
               onChange={(e) => {
                 const value = e.target.value;
                 setDraft((previous) => ({ ...previous, tokens: { ...previous.tokens, [previous.source]: value } }));
@@ -183,12 +185,26 @@ export function ConnectModal({ connectionOptions }: { connectionOptions: Connect
           )}
         </div>
 
-        {/* The modal used to demand a token without ever saying where one comes from — a dead end
-            for anyone who hadn't already found it. */}
-        {isDirect && !rejected && (
-          <p className="-mt-1 text-[12px] leading-relaxed text-muted">
-            {translateUI(" Find yours in NovelAI under")}{" "}
-            <span className="text-fg-2">{translateUI("Account → Get Persistent API Token")}</span>.
+        {showKeyHint && (
+          <p id="nai-token-hint" className="-mt-1 text-[12px] leading-relaxed text-muted">
+            {isDirect ? (
+              <>
+                {translateUI(" Find yours in NovelAI under")}{" "}
+                <span className="text-fg-2">{translateUI("Account → Get Persistent API Token")}</span>.
+              </>
+            ) : (
+              <>
+                {translateUI("Buy an image generation plan from 星绘补给站 on Taobao or Xianyu. Redeem your CDK- code for a key starting with skr_.")}{" "}
+                <span className="inline-flex gap-3 font-semibold text-accent">
+                  <a href="https://redeem.tenshimomone.com/" target="_blank" rel="noopener noreferrer" className="hover:underline">
+                    {translateUI("Redeem code")}
+                  </a>
+                  <a href="https://naidoc.tenshimomone.com/guide/redeem" target="_blank" rel="noopener noreferrer" className="hover:underline">
+                    {translateUI("Redemption guide")}
+                  </a>
+                </span>
+              </>
+            )}
           </p>
         )}
 
